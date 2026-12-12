@@ -44,10 +44,16 @@ if (!function_exists('h')) {
 
 function dashboardLog($section, $error)
 {
-    error_log(
-        '[TaliResQ Dashboard - ' . $section . '] ' .
-        $error->getMessage()
-    );
+    $message = '[TaliResQ Dashboard - ' . $section . '] ';
+
+    if ($error instanceof PDOException) {
+        $message .= 'SQLSTATE: ' .
+            ($error->getCode() ?: 'UNKNOWN') . ' | ';
+    }
+
+    $message .= $error->getMessage();
+
+    error_log($message);
 }
 
 $error_message = '';
@@ -110,7 +116,7 @@ if (
     ) {
         $activity_error = 'Please enter a valid activity date.';
 
-    } elseif (!$pdo) {
+    } elseif (!isset($pdo) || !($pdo instanceof PDO)) {
         $activity_error = 'Database connection is unavailable.';
 
     } else {
@@ -196,13 +202,32 @@ if (
 |--------------------------------------------------------------------------
 */
 
-function fetchDashboardValue($pdo, $label, $sql, &$error_message)
-{
+/*
+|--------------------------------------------------------------------------
+| SAFE DATABASE QUERY
+|--------------------------------------------------------------------------
+*/
+
+$dashboardFailedSections = [];
+
+function fetchDashboardValue(
+    $pdo,
+    $label,
+    $sql,
+    &$error_message
+) {
+    global $dashboardFailedSections;
+
     try {
-        return $pdo->query($sql)->fetchColumn();
+        $stmt = $pdo->query($sql);
+
+        return $stmt->fetchColumn();
 
     } catch (Throwable $e) {
+
         dashboardLog($label, $e);
+
+        $dashboardFailedSections[] = $label;
 
         $error_message =
             'Some dashboard information could not be loaded.';
@@ -211,13 +236,24 @@ function fetchDashboardValue($pdo, $label, $sql, &$error_message)
     }
 }
 
-function fetchDashboardRows($pdo, $label, $sql, &$error_message)
-{
+function fetchDashboardRows(
+    $pdo,
+    $label,
+    $sql,
+    &$error_message
+) {
+    global $dashboardFailedSections;
+
     try {
-        return $pdo->query($sql)->fetchAll();
+        $stmt = $pdo->query($sql);
+
+        return $stmt->fetchAll(PDO::FETCH_ASSOC);
 
     } catch (Throwable $e) {
+
         dashboardLog($label, $e);
+
+        $dashboardFailedSections[] = $label;
 
         $error_message =
             'Some dashboard information could not be loaded.';
@@ -225,40 +261,40 @@ function fetchDashboardRows($pdo, $label, $sql, &$error_message)
         return [];
     }
 }
-
 /*
 |--------------------------------------------------------------------------
 | LOAD DASHBOARD DATA
 |--------------------------------------------------------------------------
 */
 
-if ($pdo) {
 
-    // Total incident reports.
+if (isset($pdo) && $pdo instanceof PDO) {
+
+    // TOTAL INCIDENT REPORTS
     $totalReports = (int) fetchDashboardValue(
         $pdo,
         'Total Reports',
         "
             SELECT COUNT(*)
-            FROM incidents
+            FROM public.incidents
         ",
         $error_message
     );
 
-    // Active incidents.
-    // resolved_at IS NULL = active.
+    // ACTIVE INCIDENTS
+    // resolved_at IS NULL means active.
     $activeIncidents = (int) fetchDashboardValue(
         $pdo,
         'Active Incidents',
         "
             SELECT COUNT(*)
-            FROM incidents
+            FROM public.incidents
             WHERE resolved_at IS NULL
         ",
         $error_message
     );
 
-    // Registered users.
+    // REGISTERED USERS
     $totalUsers = (int) fetchDashboardValue(
         $pdo,
         'Registered Users',
@@ -269,7 +305,7 @@ if ($pdo) {
         $error_message
     );
 
-    // Published community activities.
+    // PUBLISHED COMMUNITY ACTIVITIES
     $totalActivities = (int) fetchDashboardValue(
         $pdo,
         'Published Activities',
@@ -281,7 +317,7 @@ if ($pdo) {
         $error_message
     );
 
-    // Published public alerts.
+    // PUBLISHED PUBLIC ALERTS
     $publishedAlerts = (int) fetchDashboardValue(
         $pdo,
         'Published Alerts',
@@ -293,7 +329,7 @@ if ($pdo) {
         $error_message
     );
 
-    // Resident accounts awaiting verification.
+    // PENDING RESIDENT VERIFICATIONS
     $pendingVerifications = (int) fetchDashboardValue(
         $pdo,
         'Pending Resident Verifications',
@@ -306,7 +342,7 @@ if ($pdo) {
         $error_message
     );
 
-    // Assistance requests that have not been completed or rejected.
+    // OPEN ASSISTANCE REQUESTS
     $openRequests = (int) fetchDashboardValue(
         $pdo,
         'Open Assistance Requests',
@@ -323,13 +359,13 @@ if ($pdo) {
         $error_message
     );
 
-    // Emergency contact records.
+    // EMERGENCY HOTLINES
     $emergencyHotlines = (int) fetchDashboardValue(
         $pdo,
         'Emergency Hotlines',
         "
             SELECT COUNT(*)
-            FROM hotlines
+            FROM public.hotlines
             WHERE is_emergency = TRUE
         ",
         $error_message
@@ -340,20 +376,19 @@ if ($pdo) {
     | RECENT INCIDENT REPORTS
     |--------------------------------------------------------------------------
     */
-
-    $reports = fetchDashboardRows(
+    $recentReports = fetchDashboardRows(
         $pdo,
         'Recent Reports',
         "
             SELECT
-                incident_id,
+                id,
                 created_at,
                 category,
                 location,
                 status,
                 description
-            FROM incidents
-            ORDER BY created_at DESC
+            FROM public.incidents
+            ORDER BY created_at DESC NULLS LAST
             LIMIT 10
         ",
         $error_message
@@ -364,7 +399,6 @@ if ($pdo) {
     | INCIDENT CATEGORIES
     |--------------------------------------------------------------------------
     */
-
     $incidentTypes = fetchDashboardRows(
         $pdo,
         'Incident Categories',
@@ -372,7 +406,7 @@ if ($pdo) {
             SELECT
                 COALESCE(category, 'Uncategorized') AS category,
                 COUNT(*) AS total
-            FROM incidents
+            FROM public.incidents
             GROUP BY COALESCE(category, 'Uncategorized')
             ORDER BY total DESC
         ",
@@ -383,47 +417,59 @@ if ($pdo) {
     |--------------------------------------------------------------------------
     | REPORTS OVER THE LAST SEVEN DAYS
     |--------------------------------------------------------------------------
-    | Generate all seven dates, including dates with zero reports.
-    |--------------------------------------------------------------------------
     */
-
     $reportsOverTime = fetchDashboardRows(
         $pdo,
         'Reports Over Time',
         "
             SELECT
                 days.report_date::date AS report_date,
-                COUNT(i.incident_id) AS total
+                COUNT(i.id) AS total
             FROM generate_series(
                 CURRENT_DATE - INTERVAL '6 days',
                 CURRENT_DATE,
                 INTERVAL '1 day'
             ) AS days(report_date)
-            LEFT JOIN incidents i
-                ON DATE(i.created_at) = days.report_date::date
+            LEFT JOIN public.incidents i
+                ON i.created_at >= days.report_date
+               AND i.created_at < days.report_date + INTERVAL '1 day'
             GROUP BY days.report_date
             ORDER BY days.report_date ASC
         ",
         $error_message
     );
 
+    /*
+    |--------------------------------------------------------------------------
+    | INCIDENT STATUS COUNTS
+    |--------------------------------------------------------------------------
+    */
     $incidentStatusCounts = fetchDashboardRows(
         $pdo,
         'Incident Status Counts',
         "
-            SELECT 'Open' AS status, COUNT(*) AS total
-            FROM incidents
+            SELECT
+                'Open' AS status,
+                COUNT(*) AS total
+            FROM public.incidents
             WHERE resolved_at IS NULL
 
             UNION ALL
 
-            SELECT 'Resolved' AS status, COUNT(*) AS total
-            FROM incidents
+            SELECT
+                'Resolved' AS status,
+                COUNT(*) AS total
+            FROM public.incidents
             WHERE resolved_at IS NOT NULL
         ",
         $error_message
     );
 
+    /*
+    |--------------------------------------------------------------------------
+    | ASSISTANCE REQUEST STATUS COUNTS
+    |--------------------------------------------------------------------------
+    */
     $assistanceStatusCounts = fetchDashboardRows(
         $pdo,
         'Assistance Request Status Counts',
@@ -438,6 +484,11 @@ if ($pdo) {
         $error_message
     );
 
+    /*
+    |--------------------------------------------------------------------------
+    | RESIDENT VERIFICATION STATUS COUNTS
+    |--------------------------------------------------------------------------
+    */
     $verificationStatusCounts = fetchDashboardRows(
         $pdo,
         'Resident Verification Status Counts',
@@ -677,6 +728,7 @@ body {
     grid-auto-rows: minmax(100px, auto);
 
     gap: var(--dashboard-card-gap) !important;
+    --dashboard-card-gap: 14px;
     align-items: stretch;
 }
 
@@ -1546,17 +1598,21 @@ body {
 
     <!-- DATABASE ERROR -->
 
-    <?php if ($error_message !== ''): ?>
+<?php if ($error_message !== ''): ?>
+    <div class="dashboard-alert" role="alert">
+        <i class="bi bi-exclamation-triangle-fill"></i>
+        <div>
+            <strong><?= h($error_message) ?></strong>
 
-        <div class="dashboard-alert" role="alert">
-
-            <i class="bi bi-exclamation-triangle-fill"></i>
-
-            <?= h($error_message) ?>
-
+            <?php if (!empty($dashboardFailedSections)): ?>
+                <div class="mt-1">
+                    Failed sections:
+                    <?= h(implode(', ', array_unique($dashboardFailedSections))) ?>
+                </div>
+            <?php endif; ?>
         </div>
-
-    <?php endif; ?>
+    </div>
+<?php endif; ?>
 
 
     <div class="master-grid">

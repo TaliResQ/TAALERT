@@ -155,7 +155,7 @@ if (
                     NOW(),
                     TRUE
                 )
-                RETURNING alert_id
+                RETURNING id
             ");
 
             $alertStmt->execute([
@@ -192,7 +192,7 @@ if (
                     :target_area,
                     TRUE
                 )
-                RETURNING id
+                RETURNING activity_id
             ");
 
             $activityStmt->execute([
@@ -314,19 +314,19 @@ $filteredAlerts = [];
 
 try {
     $sql = "
-        SELECT
-            alert_id,
-            title,
-            type,
-            message,
-            target_barangay,
-            alert_date,
-            created_at,
-            updated_at,
-            is_published
-        FROM public.alerts
-        WHERE 1 = 1
-    ";
+    SELECT
+        id AS alert_id,
+        title,
+        type,
+        message,
+        target_barangay,
+        alert_date,
+        created_at,
+        updated_at,
+        is_published
+    FROM public.alerts
+    WHERE 1 = 1
+";
 
     $params = [];
 

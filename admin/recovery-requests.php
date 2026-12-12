@@ -74,10 +74,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         $stmt = $pdo->prepare(
             'UPDATE public.assistance_requests
-             SET status = :status,
-                 admin_notes = :admin_notes,
-                 updated_at = NOW()
-             WHERE request_id = :request_id'
+     SET status = :status,
+         admin_notes = :admin_notes,
+         updated_at = NOW()
+     WHERE id = :request_id'
         );
 
         $stmt->execute([
@@ -89,10 +89,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($stmt->rowCount() === 0) {
             $check = $pdo->prepare(
                 'SELECT 1
-                 FROM public.assistance_requests
-                 WHERE request_id = :request_id'
+     FROM public.assistance_requests
+     WHERE id = :request_id'
             );
-
             $check->execute(['request_id' => $requestId]);
 
             if (!$check->fetchColumn()) {
@@ -124,22 +123,35 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 |--------------------------------------------------------------------------
 */
 
+
 try {
     $stmt = $pdo->query(
-        'SELECT request_id, request_category, barangay, address,
-                description, contact_number, status, admin_notes,
-                created_at
+        'SELECT
+            id AS request_id,
+            user_id,
+            request_category,
+            barangay,
+            address,
+            description,
+            contact_number,
+            status,
+            admin_notes,
+            created_at
          FROM public.assistance_requests
          ORDER BY created_at DESC'
     );
 
     $requests = $stmt->fetchAll(PDO::FETCH_ASSOC);
 } catch (PDOException $e) {
-    error_log('Recovery requests query failed: ' . $e->getMessage());
+
+    error_log(
+        'Recovery requests query failed: ' . $e->getMessage()
+    );
 
     http_response_code(500);
     exit('Unable to load assistance requests. Please check the server logs.');
 }
+
 
 /*
 |--------------------------------------------------------------------------
