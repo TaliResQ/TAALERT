@@ -1,5 +1,4 @@
 <?php
-
 require_once __DIR__ . '/../config/db.php';
 
 $success = '';
@@ -20,15 +19,9 @@ function h($value): string
     return htmlspecialchars((string)($value ?? ''), ENT_QUOTES, 'UTF-8');
 }
 
-
-
 /*
 |--------------------------------------------------------------------------
 | ALERT TYPES
-|--------------------------------------------------------------------------
-| Keep these values synchronized with your existing database constraint.
-| Retain your existing $alertTypes, $typeClasses and $typeIcons arrays
-| if they already contain additional supported categories.
 |--------------------------------------------------------------------------
 */
 
@@ -62,7 +55,6 @@ $typeIcons = [
     'typhoon_warning' => 'bi-wind'
 ];
 
-
 /*
 |--------------------------------------------------------------------------
 | LOAD BARANGAYS
@@ -73,29 +65,76 @@ $barangays = [];
 
 try {
     $stmt = $pdo->query("
-        SELECT DISTINCT barangay
-        FROM public.users
-        WHERE barangay IS NOT NULL
-          AND TRIM(barangay) <> ''
-        ORDER BY barangay ASC
+        SELECT barangay_name
+        FROM public.barangays
+        WHERE is_active = TRUE
+        ORDER BY sort_order ASC, barangay_name ASC
     ");
 
     $barangays = $stmt->fetchAll(PDO::FETCH_COLUMN);
+
 } catch (PDOException $e) {
     error_log('Barangay loading failed: ' . $e->getMessage());
+    $error = 'Unable to load barangays. Please check the database configuration.';
 }
-
 
 /*
 |--------------------------------------------------------------------------
-| CREATE ALERT + COMMUNITY ACTIVITY + RESIDENT NOTIFICATION
+| DETECT ALERT TYPE DATABASE COLUMN
+|--------------------------------------------------------------------------
+| This detects whether alerts.type is an enum and retrieves its
+| actual PostgreSQL type name. No guessed enum name is used.
 |--------------------------------------------------------------------------
 */
 
-if (
-    $_SERVER['REQUEST_METHOD'] === 'POST' &&
-    isset($_POST['create_alert'])
-) {
+$typeCast = '';
+
+try {
+    $typeInfoStmt = $pdo->query("
+        SELECT
+            ns.nspname AS type_schema,
+            typ.typname AS type_name,
+            typ.typtype AS type_kind
+        FROM pg_attribute att
+        JOIN pg_class tbl
+            ON tbl.oid = att.attrelid
+        JOIN pg_namespace tbl_ns
+            ON tbl_ns.oid = tbl.relnamespace
+        JOIN pg_type typ
+            ON typ.oid = att.atttypid
+        JOIN pg_namespace ns
+            ON ns.oid = typ.typnamespace
+        WHERE tbl_ns.nspname = 'public'
+          AND tbl.relname = 'alerts'
+          AND att.attname = 'type'
+          AND att.attnum > 0
+          AND NOT att.attisdropped
+        LIMIT 1
+    ");
+
+    $typeInfo = $typeInfoStmt->fetch(PDO::FETCH_ASSOC);
+
+    if ($typeInfo && $typeInfo['type_kind'] === 'e') {
+        $schema = '"' . str_replace('"', '""', $typeInfo['type_schema']) . '"';
+        $enumName = '"' . str_replace('"', '""', $typeInfo['type_name']) . '"';
+
+        $typeCast = 'CAST(:type AS ' . $schema . '.' . $enumName . ')';
+    } else {
+        $typeCast = ':type';
+    }
+} catch (PDOException $e) {
+    error_log('Alert type detection failed: ' . $e->getMessage());
+    $typeCast = '';
+}
+
+/*
+|--------------------------------------------------------------------------
+| CREATE ALERT
+|--------------------------------------------------------------------------
+*/
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['create_alert'])) {
+
     $title = trim($_POST['title'] ?? '');
     $type = trim($_POST['type'] ?? '');
     $message = trim($_POST['message'] ?? '');
@@ -122,17 +161,27 @@ if (
         $error = 'Please enter a valid alert date.';
     } elseif (strlen($title) > 150 || strlen($message) > 5000) {
         $error = 'The alert title or message exceeds the allowed length.';
+    } elseif ($typeCast === '') {
+        $error = 'Unable to identify the database type for the alert category.';
+    } elseif (
+        $target_barangay !== '' &&
+        !in_array($target_barangay, $barangays, true)
+    ) {
+        $error = 'Please select a valid target barangay.';
     } else {
 
         try {
             $pdo->beginTransaction();
 
             /*
-             * STEP 1:
-             * Save the alert in the existing alerts table.
+             * STEP 1: INSERT ALERT
+             *
+             * Primary key: alert_id
+             * Alert date: date selected in the form
+             * Created date: NOW()
              */
 
-            $alertStmt = $pdo->prepare("
+            $alertSql = "
                 INSERT INTO public.alerts (
                     title,
                     type,
@@ -146,7 +195,7 @@ if (
                 )
                 VALUES (
                     :title,
-                    :type,
+                    $typeCast,
                     :message,
                     :target_barangay,
                     :alert_date,
@@ -155,26 +204,31 @@ if (
                     NOW(),
                     TRUE
                 )
-                RETURNING id
-            ");
+                RETURNING alert_id
+            ";
+
+            $alertStmt = $pdo->prepare($alertSql);
 
             $alertStmt->execute([
                 ':title' => $title,
                 ':type' => $type,
                 ':message' => $message,
-                ':target_barangay' => $target_barangay,
+                ':target_barangay' => $target_barangay !== ''
+                    ? $target_barangay
+                    : null,
                 ':alert_date' => $alert_date
             ]);
 
             $alertId = $alertStmt->fetchColumn();
 
+            if (!$alertId) {
+                throw new RuntimeException('Alert ID was not returned.');
+            }
 
             /*
-             * STEP 2:
-             * Create a corresponding community activity.
+             * STEP 2: CREATE COMMUNITY ACTIVITY
              *
-             * This follows the same structure as your working
-             * Dashboard Create Activity functionality.
+             * Uses activity_id as the returned primary key.
              */
 
             $activityStmt = $pdo->prepare("
@@ -201,18 +255,17 @@ if (
                 ':activity_date' => $alert_date,
                 ':target_area' => $target_barangay !== ''
                     ? $target_barangay
-                    : 'All Barangays'
+                    : 'All Areas'
             ]);
 
             $activityId = $activityStmt->fetchColumn();
 
+            if (!$activityId) {
+                throw new RuntimeException('Activity ID was not returned.');
+            }
 
             /*
-             * STEP 3:
-             * Generate the resident notification.
-             *
-             * The activity_id links this notification to the
-             * newly created community activity.
+             * STEP 3: CREATE RESIDENT NOTIFICATION
              */
 
             $notificationStmt = $pdo->prepare("
@@ -231,44 +284,39 @@ if (
             $notificationStmt->execute([
                 ':activity_id' => $activityId,
                 ':title' => 'New Emergency Alert',
-                ':message' => $title . ' — ' .
+                ':message' =>
+                $title . ' — ' .
                     ($target_barangay !== ''
                         ? $target_barangay
                         : 'All Barangays') .
                     "\n\n" . $message
             ]);
 
-
             /*
-             * STEP 4:
-             * Commit everything together.
+             * STEP 4: COMMIT
              */
 
             $pdo->commit();
 
-            $success = 'Alert published successfully! A corresponding community activity and resident notification have also been created.';
+            $success = 'Alert published successfully! A community activity and resident notification have also been created.';
 
-            // Clear form values after successful submission.
             $title = '';
             $type = '';
             $message = '';
             $target_barangay = '';
             $alert_date = '';
-        } catch (PDOException $e) {
+        } catch (Throwable $e) {
 
             if ($pdo->inTransaction()) {
                 $pdo->rollBack();
             }
 
-            error_log(
-                'Alert publishing failed: ' . $e->getMessage()
-            );
+            error_log('Alert publishing failed: ' . $e->getMessage());
 
-            $error = 'Unable to publish alert and notification. Please check your database configuration and server error log.';
+            $error = 'Unable to publish alert. Please check the server error log.';
         }
     }
 }
-
 
 /*
 |--------------------------------------------------------------------------
@@ -282,55 +330,63 @@ $draftAlerts = 0;
 $todayAlerts = 0;
 
 try {
+
     $stmt = $pdo->query("
         SELECT
             COUNT(*) AS total,
-            COUNT(*) FILTER (WHERE is_published = TRUE) AS published,
-            COUNT(*) FILTER (WHERE is_published = FALSE) AS drafts,
+            COUNT(*) FILTER (
+                WHERE is_published = TRUE
+            ) AS published,
+            COUNT(*) FILTER (
+                WHERE is_published = FALSE
+            ) AS drafts,
             COUNT(*) FILTER (
                 WHERE created_at::date = CURRENT_DATE
             ) AS today
         FROM public.alerts
     ");
 
-    $stats = $stmt->fetch();
+    $stats = $stmt->fetch(PDO::FETCH_ASSOC);
 
-    $totalAlerts = (int)$stats['total'];
-    $publishedAlerts = (int)$stats['published'];
-    $draftAlerts = (int)$stats['drafts'];
-    $todayAlerts = (int)$stats['today'];
+    if ($stats) {
+        $totalAlerts = (int)$stats['total'];
+        $publishedAlerts = (int)$stats['published'];
+        $draftAlerts = (int)$stats['drafts'];
+        $todayAlerts = (int)$stats['today'];
+    }
 } catch (PDOException $e) {
     error_log('Alert statistics failed: ' . $e->getMessage());
 }
 
-
 /*
 |--------------------------------------------------------------------------
-| ALERT HISTORY + SEARCH + FILTERS
+| ALERT HISTORY
 |--------------------------------------------------------------------------
 */
 
 $filteredAlerts = [];
 
 try {
+
     $sql = "
-    SELECT
-        id AS alert_id,
-        title,
-        type,
-        message,
-        target_barangay,
-        alert_date,
-        created_at,
-        updated_at,
-        is_published
-    FROM public.alerts
-    WHERE 1 = 1
-";
+        SELECT
+            alert_id,
+            title,
+            type,
+            message,
+            target_barangay,
+            alert_date,
+            created_at,
+            updated_at,
+            is_published
+        FROM public.alerts
+        WHERE 1 = 1
+    ";
 
     $params = [];
 
     if ($search !== '') {
+
         $sql .= "
             AND (
                 title ILIKE :search_title
@@ -342,39 +398,50 @@ try {
         $params[':search_message'] = '%' . $search . '%';
     }
 
-    if ($filterType !== '') {
-        $sql .= " AND type = :filter_type";
+    if ($filterType !== '' && array_key_exists($filterType, $alertTypes)) {
+        $sql .= " AND type::text = :filter_type";
         $params[':filter_type'] = $filterType;
     }
 
     if ($filterBarangay !== '') {
+
         $sql .= " AND target_barangay = :filter_barangay";
+
         $params[':filter_barangay'] = $filterBarangay;
     }
 
-    $sql .= " ORDER BY created_at DESC";
+    $sql .= " ORDER BY created_at DESC, alert_id DESC";
 
     $stmt = $pdo->prepare($sql);
     $stmt->execute($params);
 
-    $filteredAlerts = $stmt->fetchAll();
+    $filteredAlerts = $stmt->fetchAll(PDO::FETCH_ASSOC);
 } catch (PDOException $e) {
+
     error_log('Alert history loading failed: ' . $e->getMessage());
-    $error = $error ?: 'Unable to load alert history.';
+
+    $error = 'Unable to load alert history. Please check the server error log.';
 }
+
 ?>
 
 <!DOCTYPE html>
 <html lang="en">
 
 <head>
+
     <meta charset="UTF-8">
+
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Alert Management | TaliResQ</title>
+
+    <title>Alert Management | TalisReq Test</title>
 
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.1/font/bootstrap-icons.css">
-    <link rel="stylesheet" href="assets/style.css?v=20261114i">
+
+    <link rel="stylesheet" href="assets/style.css?v=20261216">
+
     <link rel="icon" type="image/png" href="assets/log.png">
 
     <style>
@@ -397,7 +464,6 @@ try {
             color: var(--navy);
             font-size: 25px;
             font-weight: 700;
-            letter-spacing: .5px;
             margin: 0 0 6px;
         }
 
@@ -414,10 +480,9 @@ try {
             align-items: center;
             justify-content: center;
             background: var(--navy);
-            color: #fff;
+            color: white;
             border-radius: 13px;
             font-size: 23px;
-            flex-shrink: 0;
         }
 
         .stats-grid {
@@ -428,7 +493,7 @@ try {
         }
 
         .stat-card {
-            background: #fff;
+            background: white;
             border: 1px solid var(--border);
             border-radius: 12px;
             padding: 19px;
@@ -436,12 +501,6 @@ try {
             align-items: center;
             gap: 14px;
             box-shadow: 0 3px 12px rgba(5, 34, 65, .035);
-            transition: transform .2s ease, box-shadow .2s ease;
-        }
-
-        .stat-card:hover {
-            transform: translateY(-2px);
-            box-shadow: 0 5px 16px rgba(5, 34, 65, .07);
         }
 
         .stat-icon {
@@ -486,11 +545,10 @@ try {
             color: var(--navy);
             font-size: 23px;
             font-weight: 700;
-            line-height: 1.2;
         }
 
         .dash-card {
-            background: #fff;
+            background: white;
             border: 1px solid var(--border);
             border-radius: 12px;
             padding: 24px;
@@ -537,10 +595,6 @@ try {
             gap: 19px;
         }
 
-        .form-group {
-            width: 100%;
-        }
-
         .alert-form label {
             display: block;
             color: #263b50;
@@ -554,80 +608,26 @@ try {
         }
 
         .alert-form .form-control,
-        .alert-form .form-select {
+        .alert-form .form-select,
+        .filter-area .form-control,
+        .filter-area .form-select {
             width: 100%;
-            min-height: 48px;
+            min-height: 45px;
             padding: 11px 14px;
-            background: #fff;
-            color: #263b50;
+            background: white !important;
+            color: #212529 !important;
+            -webkit-text-fill-color: #212529 !important;
             border: 1px solid #dce2e9;
             border-radius: 8px;
             font-size: 13px;
             box-shadow: none;
-            transition: all .2s ease;
-        }
-
-        /* Keep entered text readable in every form field, including focused/autofilled fields. */
-        .alert-form .form-control,
-        .alert-form .form-select,
-        .alert-form textarea,
-        .filter-area .form-control,
-        .filter-area .form-select,
-        input.form-control,
-        select.form-select,
-        textarea.form-control {
-            color: #212529 !important;
-            -webkit-text-fill-color: #212529 !important;
-            background-color: #ffffff !important;
-            caret-color: #052241 !important;
-            opacity: 1 !important;
             color-scheme: light;
-        }
-
-        .alert-form .form-control::placeholder,
-        .filter-area .form-control::placeholder,
-        input.form-control::placeholder,
-        textarea.form-control::placeholder {
-            color: #6c757d !important;
-            -webkit-text-fill-color: #6c757d !important;
-            opacity: 1 !important;
         }
 
         .alert-form .form-control:focus,
         .alert-form .form-select:focus,
         .filter-area .form-control:focus,
-        .filter-area .form-select:focus,
-        input.form-control:focus,
-        select.form-select:focus,
-        textarea.form-control:focus {
-            color: #212529 !important;
-            -webkit-text-fill-color: #212529 !important;
-            background-color: #ffffff !important;
-            border-color: var(--blue);
-            outline: 0;
-        }
-
-        input:-webkit-autofill,
-        input:-webkit-autofill:hover,
-        input:-webkit-autofill:focus,
-        textarea:-webkit-autofill,
-        select:-webkit-autofill {
-            -webkit-text-fill-color: #212529 !important;
-            box-shadow: 0 0 0 1000px #ffffff inset !important;
-            caret-color: #052241 !important;
-        }
-
-        .alert-form .form-control::placeholder {
-            color: #6c757d !important;
-        }
-
-        .alert-form .form-control:hover,
-        .alert-form .form-select:hover {
-            border-color: #8da8c2;
-        }
-
-        .alert-form .form-control:focus,
-        .alert-form .form-select:focus {
+        .filter-area .form-select:focus {
             border-color: var(--blue);
             box-shadow: 0 0 0 3px rgba(13, 79, 139, .10);
         }
@@ -636,29 +636,6 @@ try {
             min-height: 125px;
             resize: vertical;
             line-height: 1.6;
-        }
-
-        .select-wrapper {
-            position: relative;
-            width: 100%;
-        }
-
-        .select-wrapper .form-select {
-            appearance: none;
-            padding-right: 43px;
-            cursor: pointer;
-        }
-
-        .select-wrapper:after {
-            content: "\F282";
-            font-family: "bootstrap-icons";
-            position: absolute;
-            right: 15px;
-            top: 50%;
-            transform: translateY(-50%);
-            color: var(--navy);
-            font-size: 14px;
-            pointer-events: none;
         }
 
         .form-note {
@@ -677,7 +654,6 @@ try {
             display: flex;
             justify-content: space-between;
             gap: 10px;
-            margin-top: 7px;
         }
 
         .char-counter {
@@ -701,20 +677,17 @@ try {
             justify-content: center;
             gap: 8px;
             background: var(--navy);
-            color: #fff;
+            color: white;
             border: 0;
             border-radius: 8px;
             padding: 12px 22px;
             font-size: 13px;
             font-weight: 600;
-            transition: all .2s ease;
         }
 
         .create-alert-btn:hover {
             background: var(--blue);
-            color: #fff;
-            box-shadow: 0 4px 12px rgba(5, 34, 65, .15);
-            transform: translateY(-1px);
+            color: white;
         }
 
         .history-header {
@@ -745,23 +718,12 @@ try {
         .filter-area .form-control,
         .filter-area .form-select {
             min-height: 42px;
-            border: 1px solid #dce2e9;
-            border-radius: 8px;
             font-size: 12px;
-            color: #34495e;
-            background: #fff;
-            box-shadow: none;
-        }
-
-        .filter-area .form-control:focus,
-        .filter-area .form-select:focus {
-            border-color: var(--blue);
-            box-shadow: 0 0 0 3px rgba(13, 79, 139, .08);
         }
 
         .filter-button {
             background: var(--navy);
-            color: #fff;
+            color: white;
             border: 0;
             border-radius: 8px;
             padding: 0 16px;
@@ -771,7 +733,7 @@ try {
 
         .filter-button:hover {
             background: var(--blue);
-            color: #fff;
+            color: white;
         }
 
         .clear-filter {
@@ -782,10 +744,6 @@ try {
             font-size: 12px;
             text-decoration: none;
             padding: 8px 10px;
-        }
-
-        .clear-filter:hover {
-            color: var(--navy);
         }
 
         .table-responsive {
@@ -807,7 +765,6 @@ try {
             letter-spacing: .45px;
             padding: 15px 13px;
             white-space: nowrap;
-            border-bottom: 1px solid #e9edf2;
         }
 
         .alert-table tbody td {
@@ -816,10 +773,6 @@ try {
             padding: 14px 13px;
             vertical-align: middle;
             border-color: #f0f2f5;
-        }
-
-        .alert-table tbody tr:hover {
-            background: #f9fbfd;
         }
 
         .alert-id {
@@ -854,7 +807,8 @@ try {
             color: #94a3b8;
         }
 
-        .type-badge {
+        .type-badge,
+        .status-badge {
             display: inline-flex;
             align-items: center;
             gap: 6px;
@@ -901,14 +855,7 @@ try {
         }
 
         .status-badge {
-            display: inline-flex;
-            align-items: center;
-            gap: 5px;
-            padding: 6px 9px;
             border-radius: 20px;
-            font-size: 10px;
-            font-weight: 700;
-            white-space: nowrap;
         }
 
         .status-published {
@@ -951,14 +898,9 @@ try {
             font-size: 11px;
         }
 
-        .alert-dismissible {
-            border-radius: 9px;
-            font-size: 13px;
-        }
-
         @media(max-width:1100px) {
             .stats-grid {
-                grid-template-columns: repeat(2, minmax(0, 1fr));
+                grid-template-columns: repeat(2, 1fr);
             }
 
             .filter-area {
@@ -988,15 +930,10 @@ try {
             .stat-icon {
                 width: 36px;
                 height: 36px;
-                font-size: 16px;
             }
 
             .stat-value {
                 font-size: 20px;
-            }
-
-            .stat-label {
-                font-size: 10px;
             }
 
             .dash-card {
@@ -1029,40 +966,8 @@ try {
                 min-width: 950px;
             }
         }
-
-        /* FORCE INPUT TEXT TO REMAIN VISIBLE EVEN WHEN IT IS NOT SELECTED */
-        html body .dash-card form.alert-form input#title.form-control,
-        html body .dash-card form.alert-form input#alert_date.form-control,
-        html body .dash-card form.alert-form textarea#message.form-control,
-        html body .dash-card form.alert-form select#type.form-select,
-        html body .dash-card form.alert-form select#target_barangay.form-select,
-        html body .filter-area input.form-control,
-        html body .filter-area select.form-select {
-            color: #172b4d !important;
-            -webkit-text-fill-color: #172b4d !important;
-            text-shadow: none !important;
-            opacity: 1 !important;
-            visibility: visible !important;
-            background: #ffffff !important;
-            caret-color: #172b4d !important;
-            filter: none !important;
-        }
-
-        html body .dash-card form.alert-form input#title.form-control:focus,
-        html body .dash-card form.alert-form input#alert_date.form-control:focus,
-        html body .dash-card form.alert-form textarea#message.form-control:focus {
-            color: #172b4d !important;
-            -webkit-text-fill-color: #172b4d !important;
-            background-color: #ffffff !important;
-        }
-
-        html body .dash-card form.alert-form input#title.form-control::placeholder,
-        html body .dash-card form.alert-form textarea#message.form-control::placeholder {
-            color: #738096 !important;
-            -webkit-text-fill-color: #738096 !important;
-            opacity: 1 !important;
-        }
     </style>
+
 </head>
 
 <body>
@@ -1070,178 +975,325 @@ try {
     <?php include __DIR__ . '/sidebar.php'; ?>
 
     <main class="main-content">
+
         <div class="dashboard-wrapper">
+
+            <!-- HEADER -->
 
             <div class="alerts-header">
                 <div>
                     <h2 class="dashboard-title admin-page-title">ALERTS</h2>
-                    <p class="page-description">Manage emergency announcements and keep residents informed.</p>
+                    <p class="page-description">
+                        Manage emergency announcements and keep residents informed.
+                    </p>
                 </div>
-                <div class="header-icon"><i class="bi bi-bell-fill"></i></div>
+
+                <div class="header-icon">
+                    <i class="bi bi-bell-fill"></i>
+                </div>
             </div>
 
+            <!-- SUCCESS MESSAGE -->
+
             <?php if ($success !== ''): ?>
-                <div class="alert alert-success alert-dismissible fade show" role="alert">
-                    <i class="bi bi-check-circle-fill me-2"></i><?= h($success) ?>
-                    <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+                <div class="alert alert-success alert-dismissible fade show">
+                    <i class="bi bi-check-circle-fill me-2"></i>
+                    <?= h($success) ?>
+                    <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
                 </div>
             <?php endif; ?>
+
+            <!-- ERROR MESSAGE -->
 
             <?php if ($error !== ''): ?>
-                <div class="alert alert-danger alert-dismissible fade show" role="alert">
-                    <i class="bi bi-exclamation-circle-fill me-2"></i><?= h($error) ?>
-                    <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+                <div class="alert alert-danger alert-dismissible fade show">
+                    <i class="bi bi-exclamation-circle-fill me-2"></i>
+                    <?= h($error) ?>
+                    <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
                 </div>
             <?php endif; ?>
 
+            <!-- STATISTICS -->
+
             <div class="stats-grid">
+
                 <div class="stat-card">
-                    <div class="stat-icon navy"><i class="bi bi-bell"></i></div>
+                    <div class="stat-icon navy">
+                        <i class="bi bi-bell"></i>
+                    </div>
                     <div>
                         <div class="stat-label">Total Alerts</div>
                         <div class="stat-value"><?= $totalAlerts ?></div>
                     </div>
                 </div>
+
                 <div class="stat-card">
-                    <div class="stat-icon green"><i class="bi bi-send-check"></i></div>
+                    <div class="stat-icon green">
+                        <i class="bi bi-send-check"></i>
+                    </div>
                     <div>
                         <div class="stat-label">Published</div>
                         <div class="stat-value"><?= $publishedAlerts ?></div>
                     </div>
                 </div>
+
                 <div class="stat-card">
-                    <div class="stat-icon orange"><i class="bi bi-file-earmark-text"></i></div>
+                    <div class="stat-icon orange">
+                        <i class="bi bi-file-earmark-text"></i>
+                    </div>
                     <div>
                         <div class="stat-label">Drafts</div>
                         <div class="stat-value"><?= $draftAlerts ?></div>
                     </div>
                 </div>
+
                 <div class="stat-card">
-                    <div class="stat-icon blue"><i class="bi bi-calendar-event"></i></div>
+                    <div class="stat-icon blue">
+                        <i class="bi bi-calendar-event"></i>
+                    </div>
                     <div>
                         <div class="stat-label">Created Today</div>
                         <div class="stat-value"><?= $todayAlerts ?></div>
                     </div>
                 </div>
+
             </div>
 
+            <!-- CREATE ALERT -->
+
             <div class="dash-card">
+
                 <div class="section-heading">
-                    <div class="section-icon"><i class="bi bi-megaphone-fill"></i></div>
+                    <div class="section-icon">
+                        <i class="bi bi-megaphone-fill"></i>
+                    </div>
                     <h3 class="card-title">Create New Alert</h3>
                 </div>
-                <p class="card-description">Compose an announcement or emergency notification for residents.</p>
+
+                <p class="card-description">
+                    Compose an announcement or emergency notification for residents.
+                </p>
 
                 <form method="POST" action="alerts.php" class="alert-form">
+
                     <input type="hidden" name="create_alert" value="1">
 
                     <div class="form-group">
-                        <label for="title">Alert Title <span class="required">*</span></label>
-                        <input type="text" id="title" name="title" class="form-control"
-                            maxlength="150" placeholder="e.g. Flood Warning in Talisay"
-                            value="<?= h($title) ?>" required>
+                        <label for="title">
+                            Alert Title <span class="required">*</span>
+                        </label>
+
+                        <input
+                            type="text"
+                            id="title"
+                            name="title"
+                            class="form-control"
+                            maxlength="150"
+                            placeholder="e.g. Flood Warning in Talisay"
+                            value="<?= h($title) ?>"
+                            required>
                     </div>
 
                     <div class="form-group">
-                        <label for="type">Alert Type <span class="required">*</span></label>
-                        <div class="select-wrapper">
-                            <select name="type" id="type" class="form-select" required>
-                                <option value="" disabled <?= $type === '' ? 'selected' : '' ?>>Select an alert category</option>
-                                <?php foreach ($alertTypes as $value => $label): ?>
-                                    <option value="<?= h($value) ?>" <?= $type === $value ? 'selected' : '' ?>>
-                                        <?= h($label) ?>
-                                    </option>
-                                <?php endforeach; ?>
-                            </select>
+                        <label for="type">
+                            Alert Type <span class="required">*</span>
+                        </label>
+
+                        <select name="type" id="type" class="form-select" required>
+                            <option value="" disabled <?= $type === '' ? 'selected' : '' ?>>
+                                Select an alert category
+                            </option>
+
+                            <?php foreach ($alertTypes as $value => $label): ?>
+                                <option
+                                    value="<?= h($value) ?>"
+                                    <?= $type === $value ? 'selected' : '' ?>>
+                                    <?= h($label) ?>
+                                </option>
+                            <?php endforeach; ?>
+
+                        </select>
+
+                        <div class="form-note">
+                            <i class="bi bi-info-circle"></i>
+                            Choose the category that best describes the announcement.
                         </div>
-                        <div class="form-note"><i class="bi bi-info-circle"></i>Choose the category that best describes the announcement.</div>
                     </div>
 
                     <div class="form-group">
                         <label for="target_barangay">Target Barangay</label>
-                        <div class="select-wrapper">
-                            <select name="target_barangay" id="target_barangay" class="form-select">
-                                <option value="" <?= $target_barangay === '' ? 'selected' : '' ?>>All Barangays</option>
-                                <?php foreach ($barangays as $barangay): ?>
-                                    <option value="<?= h($barangay) ?>" <?= $target_barangay === $barangay ? 'selected' : '' ?>>
-                                        <?= h($barangay) ?>
-                                    </option>
-                                <?php endforeach; ?>
-                            </select>
+
+                        <select name="target_barangay" id="target_barangay" class="form-select">
+
+                            <option value="" <?= $target_barangay === '' ? 'selected' : '' ?>>
+                                All Barangays
+                            </option>
+
+                            <?php foreach ($barangays as $barangay): ?>
+                                <option
+                                    value="<?= h($barangay) ?>"
+                                    <?= $target_barangay === $barangay ? 'selected' : '' ?>>
+                                    <?= h($barangay) ?>
+                                </option>
+                            <?php endforeach; ?>
+
+                        </select>
+
+                        <div class="form-note">
+                            <i class="bi bi-geo-alt"></i>
+                            Select a specific barangay or leave All Barangays selected.
                         </div>
-                        <div class="form-note"><i class="bi bi-geo-alt"></i>Select a specific barangay or leave All Barangays selected.</div>
                     </div>
 
                     <div class="form-group">
-                        <label for="alert_date">Alert Date <span class="required">*</span></label>
-                        <input type="date" id="alert_date" name="alert_date" class="form-control"
-                            value="<?= h($alert_date) ?>" min="<?= h(date('Y-m-d')) ?>" required>
-                        <div class="form-note"><i class="bi bi-calendar-event"></i>Select the date when this alert is intended to apply. This is separate from the date the alert is created.</div>
+                        <label for="alert_date">
+                            Alert Date <span class="required">*</span>
+                        </label>
+
+                        <input
+                            type="date"
+                            id="alert_date"
+                            name="alert_date"
+                            class="form-control"
+                            value="<?= h($alert_date) ?>"
+                            required>
+
+                        <div class="form-note">
+                            <i class="bi bi-calendar-event"></i>
+                            Select the date when this alert is intended to apply.
+                            This is separate from the date the alert is created.
+                        </div>
                     </div>
 
                     <div class="form-group">
-                        <label for="message">Alert Message <span class="required">*</span></label>
-                        <textarea id="message" name="message" class="form-control" rows="5"
+                        <label for="message">
+                            Alert Message <span class="required">*</span>
+                        </label>
+
+                        <textarea
+                            id="message"
+                            name="message"
+                            class="form-control"
+                            rows="5"
                             maxlength="5000"
                             placeholder="Write the emergency announcement, instructions, or safety reminders..."
                             required><?= h($message) ?></textarea>
+
                         <div class="message-footer">
-                            <div class="form-note"><i class="bi bi-pencil-square"></i>Keep your message clear and easy to understand.</div>
-                            <span class="char-counter" id="charCounter">0 / 5000 characters</span>
+                            <div class="form-note">
+                                <i class="bi bi-pencil-square"></i>
+                                Keep your message clear and easy to understand.
+                            </div>
+
+                            <span class="char-counter" id="charCounter">
+                                0 / 5000 characters
+                            </span>
                         </div>
                     </div>
 
                     <div>
                         <button type="submit" class="btn create-alert-btn">
-                            <i class="bi bi-send-fill"></i> Publish Alert
+                            <i class="bi bi-send-fill"></i>
+                            Publish Alert
                         </button>
                     </div>
+
                 </form>
+
             </div>
 
+            <!-- ALERT HISTORY -->
+
             <div class="dash-card">
+
                 <div class="history-header">
+
                     <div>
                         <div class="section-heading">
-                            <div class="section-icon"><i class="bi bi-clock-history"></i></div>
+                            <div class="section-icon">
+                                <i class="bi bi-clock-history"></i>
+                            </div>
+
                             <h3 class="card-title">Alert History</h3>
                         </div>
-                        <p class="card-description">Review and search previously created announcements.</p>
+
+                        <p class="card-description">
+                            Review and search previously created announcements.
+                        </p>
                     </div>
-                    <span class="history-count"><i class="bi bi-bell me-1"></i><?= count($filteredAlerts) ?> matching alerts</span>
+
+                    <span class="history-count">
+                        <i class="bi bi-bell me-1"></i>
+                        <?= count($filteredAlerts) ?> matching alerts
+                    </span>
+
                 </div>
 
+                <!-- SEARCH AND FILTER -->
+
                 <form method="GET" action="alerts.php" class="filter-area">
-                    <input type="search" name="search" class="form-control"
-                        placeholder="Search alert title or message..." value="<?= h($search) ?>">
+
+                    <input
+                        type="search"
+                        name="search"
+                        class="form-control"
+                        placeholder="Search alert title or message..."
+                        value="<?= h($search) ?>">
 
                     <select name="type" class="form-select">
+
                         <option value="">All Alert Types</option>
+
                         <?php foreach ($alertTypes as $value => $label): ?>
-                            <option value="<?= h($value) ?>" <?= $filterType === $value ? 'selected' : '' ?>>
+                            <option
+                                value="<?= h($value) ?>"
+                                <?= $filterType === $value ? 'selected' : '' ?>>
                                 <?= h($label) ?>
                             </option>
                         <?php endforeach; ?>
+
                     </select>
 
                     <select name="barangay" class="form-select">
+
                         <option value="">All Barangays</option>
+
                         <?php foreach ($barangays as $barangay): ?>
-                            <option value="<?= h($barangay) ?>" <?= $filterBarangay === $barangay ? 'selected' : '' ?>>
+                            <option
+                                value="<?= h($barangay) ?>"
+                                <?= $filterBarangay === $barangay ? 'selected' : '' ?>>
                                 <?= h($barangay) ?>
                             </option>
                         <?php endforeach; ?>
+
                     </select>
 
-                    <button type="submit" class="filter-button"><i class="bi bi-search me-1"></i>Filter</button>
+                    <button type="submit" class="filter-button">
+                        <i class="bi bi-search me-1"></i>
+                        Filter
+                    </button>
 
-                    <?php if ($search !== '' || $filterType !== '' || $filterBarangay !== ''): ?>
-                        <a href="alerts.php" class="clear-filter"><i class="bi bi-x-circle me-1"></i>Clear filters</a>
+                    <?php if (
+                        $search !== '' ||
+                        $filterType !== '' ||
+                        $filterBarangay !== ''
+                    ): ?>
+
+                        <a href="alerts.php" class="clear-filter">
+                            <i class="bi bi-x-circle me-1"></i>
+                            Clear filters
+                        </a>
+
                     <?php endif; ?>
+
                 </form>
 
+                <!-- TABLE -->
+
                 <div class="table-responsive">
+
                     <table class="table table-hover alert-table">
+
                         <thead>
                             <tr>
                                 <th>ID</th>
@@ -1253,78 +1305,172 @@ try {
                                 <th>Status</th>
                             </tr>
                         </thead>
+
                         <tbody>
+
                             <?php if (!empty($filteredAlerts)): ?>
+
                                 <?php foreach ($filteredAlerts as $alert): ?>
+
                                     <?php
+
                                     $currentType = $alert['type'] ?? '';
-                                    $typeLabel = $alertTypes[$currentType] ?? ucwords(str_replace('_', ' ', $currentType));
-                                    $typeClass = $typeClasses[$currentType] ?? 'type-general';
-                                    $typeIcon = $typeIcons[$currentType] ?? 'bi-info-circle';
-                                    $createdTimestamp = !empty($alert['created_at']) ? strtotime($alert['created_at']) : false;
-                                    $effectiveTimestamp = !empty($alert['alert_date']) ? strtotime($alert['alert_date']) : false;
+
+                                    $typeLabel = $alertTypes[$currentType]
+                                        ?? ucwords(str_replace('_', ' ', $currentType));
+
+                                    $typeClass = $typeClasses[$currentType]
+                                        ?? 'type-general';
+
+                                    $typeIcon = $typeIcons[$currentType]
+                                        ?? 'bi-info-circle';
+
+                                    $createdTimestamp = !empty($alert['created_at'])
+                                        ? strtotime($alert['created_at'])
+                                        : false;
+
+                                    $effectiveTimestamp = !empty($alert['alert_date'])
+                                        ? strtotime($alert['alert_date'])
+                                        : false;
+
                                     ?>
+
                                     <tr>
-                                        <td class="alert-id">#<?= h($alert['alert_id']) ?></td>
-                                        <td>
-                                            <div class="alert-title-text"><?= h($alert['title']) ?></div>
-                                            <div class="alert-message mt-1"><?= h($alert['message']) ?></div>
+
+                                        <td class="alert-id">
+                                            #<?= h($alert['alert_id']) ?>
                                         </td>
+
+                                        <td>
+
+                                            <div class="alert-title-text">
+                                                <?= h($alert['title']) ?>
+                                            </div>
+
+                                            <div class="alert-message mt-1">
+                                                <?= h($alert['message']) ?>
+                                            </div>
+
+                                        </td>
+
                                         <td>
                                             <span class="type-badge <?= h($typeClass) ?>">
-                                                <i class="bi <?= h($typeIcon) ?>"></i><?= h($typeLabel) ?>
+                                                <i class="bi <?= h($typeIcon) ?>"></i>
+                                                <?= h($typeLabel) ?>
                                             </span>
                                         </td>
-                                        <td><i class="bi bi-geo-alt me-1"></i><?= h($alert['target_barangay'] ?: 'All Barangays') ?></td>
-                                        <td class="alert-date">
-                                            <?= $effectiveTimestamp ? h(date('M d, Y', $effectiveTimestamp)) : 'Not set' ?>
-                                        </td>
-                                        <td class="alert-date">
-                                            <?= $createdTimestamp ? h(date('M d, Y', $createdTimestamp)) : 'N/A' ?>
-                                            <br><small><?= $createdTimestamp ? h(date('h:i A', $createdTimestamp)) : '' ?></small>
-                                        </td>
+
                                         <td>
-                                            <?php if (!empty($alert['is_published'])): ?>
-                                                <span class="status-badge status-published"><i class="bi bi-check-circle-fill"></i>Published</span>
-                                            <?php else: ?>
-                                                <span class="status-badge status-draft"><i class="bi bi-file-earmark"></i>Draft</span>
-                                            <?php endif; ?>
+                                            <i class="bi bi-geo-alt me-1"></i>
+                                            <?= h($alert['target_barangay'] ?: 'All Barangays') ?>
                                         </td>
+
+                                        <td class="alert-date">
+                                            <?= $effectiveTimestamp
+                                                ? h(date('M d, Y', $effectiveTimestamp))
+                                                : 'Not set' ?>
+                                        </td>
+
+                                        <td class="alert-date">
+
+                                            <?= $createdTimestamp
+                                                ? h(date('M d, Y', $createdTimestamp))
+                                                : 'N/A' ?>
+
+                                            <br>
+
+                                            <small>
+                                                <?= $createdTimestamp
+                                                    ? h(date('h:i A', $createdTimestamp))
+                                                    : '' ?>
+                                            </small>
+
+                                        </td>
+
+                                        <td>
+
+                                            <?php if (!empty($alert['is_published'])): ?>
+
+                                                <span class="status-badge status-published">
+                                                    <i class="bi bi-check-circle-fill"></i>
+                                                    Published
+                                                </span>
+
+                                            <?php else: ?>
+
+                                                <span class="status-badge status-draft">
+                                                    <i class="bi bi-file-earmark"></i>
+                                                    Draft
+                                                </span>
+
+                                            <?php endif; ?>
+
+                                        </td>
+
                                     </tr>
+
                                 <?php endforeach; ?>
+
                             <?php else: ?>
+
                                 <tr>
+
                                     <td colspan="7" class="alert-empty">
-                                        <div class="empty-icon"><i class="bi bi-search"></i></div>
+
+                                        <div class="empty-icon">
+                                            <i class="bi bi-search"></i>
+                                        </div>
+
                                         <strong>
-                                            <?= ($search !== '' || $filterType !== '' || $filterBarangay !== '')
+                                            <?= (
+                                                $search !== '' ||
+                                                $filterType !== '' ||
+                                                $filterBarangay !== ''
+                                            )
                                                 ? 'No matching alerts found.'
                                                 : 'No alerts available yet.' ?>
                                         </strong>
+
                                         <span>
-                                            <?= ($search !== '' || $filterType !== '' || $filterBarangay !== '')
+                                            <?= (
+                                                $search !== '' ||
+                                                $filterType !== '' ||
+                                                $filterBarangay !== ''
+                                            )
                                                 ? 'Try changing your search or filters.'
                                                 : 'Your announcements will appear here after you publish one.' ?>
                                         </span>
+
                                     </td>
+
                                 </tr>
+
                             <?php endif; ?>
+
                         </tbody>
+
                     </table>
+
                 </div>
+
             </div>
 
         </div>
+
     </main>
 
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+
     <script>
         const messageInput = document.getElementById('message');
         const charCounter = document.getElementById('charCounter');
 
         function updateCharacterCount() {
+
             const count = messageInput.value.length;
+
             charCounter.textContent = `${count} / 5000 characters`;
+
             charCounter.classList.remove('near-limit', 'at-limit');
 
             if (count >= 4800) {
@@ -1335,8 +1481,10 @@ try {
         }
 
         messageInput.addEventListener('input', updateCharacterCount);
+
         updateCharacterCount();
     </script>
+
 </body>
 
 </html>
