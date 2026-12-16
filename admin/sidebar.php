@@ -10,7 +10,7 @@ $current_page = isset($current_page) && is_string($current_page)
     <!-- Logo and Branding -->
     <div class="logo-container d-flex align-items-center justify-content-center gap-2">
 
-        <img class="sidebar-logo" src="../assets/logo1.png" alt="TaliResQ Logo">
+        <img class="sidebar-logo" src="../admin/assets/logo1.png" alt="TaliResQ Logo">
 
         <div class="sidebar-brand-copy">
             <h2 class="top-title">

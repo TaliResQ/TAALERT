@@ -3,9 +3,8 @@
 |--------------------------------------------------------------------------
 | TALIRESQ - RESIDENT VERIFICATION
 |--------------------------------------------------------------------------
-| PHP 7.4+ | Supabase PostgreSQL | Existing admin session/sidebar
-| Private Supabase Storage ID preview using temporary signed URLs.
-| No database schema changes.
+| PHP 7.4+ | Supabase PostgreSQL | Supabase Private Storage
+| Existing admin session and sidebar
 |--------------------------------------------------------------------------
 */
 
@@ -16,7 +15,19 @@ if (session_status() === PHP_SESSION_NONE) {
 date_default_timezone_set('Asia/Manila');
 
 require_once __DIR__ . '/../config/db.php';
+require_once __DIR__ . '/../config/supabase.php';
 
+if (!isset($pdo) || !($pdo instanceof PDO)) {
+    http_response_code(500);
+    exit('Database connection is not configured correctly.');
+}
+
+if (
+    !defined('SUPABASE_URL') ||
+    !defined('SUPABASE_SERVICE_ROLE_KEY')
+) {
+    error_log('TaliResQ: Supabase configuration constants are missing.');
+}
 /*
 |--------------------------------------------------------------------------
 | HELPERS
@@ -25,9 +36,12 @@ require_once __DIR__ . '/../config/db.php';
 
 function e($value): string
 {
-    return htmlspecialchars((string)($value ?? ''), ENT_QUOTES, 'UTF-8');
+    return htmlspecialchars(
+        (string)($value ?? ''),
+        ENT_QUOTES,
+        'UTF-8'
+    );
 }
-
 
 function redirectWithMessage(string $type, string $message): void
 {
@@ -64,17 +78,19 @@ function accountStatusClass(string $status): string
 
 /*
 |--------------------------------------------------------------------------
-| SUPABASE PRIVATE STORAGE - SIGNED URL
+| SUPABASE STORAGE SIGNED URL
 |--------------------------------------------------------------------------
-| Creates a temporary URL for an object inside:
-| resident-valid-ids
+| Bucket: resident-valid-ids
+| Expiration: 1 hour
 |
-| The stored valid_id value should be a Storage object path, for example:
-| USER_UUID/valid-id-123456.jpg
+| Database valid_id examples:
+| USER_UUID/valid-id.jpg
+| USER_UUID/valid-id.png
 |
-| Signed URL expiry: 5 minutes.
+| Full Supabase Storage URLs are also supported.
 |--------------------------------------------------------------------------
 */
+
 
 function createValidIdSignedUrl(?string $filePath): ?string
 {
@@ -82,39 +98,116 @@ function createValidIdSignedUrl(?string $filePath): ?string
         return null;
     }
 
-    $supabaseUrl = rtrim((string)getenv('SUPABASE_URL'), '/');
-    $serviceRoleKey = (string)getenv('SUPABASE_SERVICE_ROLE_KEY');
+    if (
+        !defined('SUPABASE_URL') ||
+        !defined('SUPABASE_SERVICE_ROLE_KEY')
+    ) {
+        error_log('TaliResQ Storage: Missing Supabase credentials.');
+        return null;
+    }
+
+    $supabaseUrl = rtrim(SUPABASE_URL, '/');
+    $serviceRoleKey = trim(SUPABASE_SERVICE_ROLE_KEY);
+
+    $bucket = 'resident-valid-ids';
 
     if ($supabaseUrl === '' || $serviceRoleKey === '') {
-        error_log('Valid ID preview: Supabase Storage environment variables are missing.');
+        error_log('TaliResQ Storage: Empty Supabase credentials.');
         return null;
     }
 
     if (!function_exists('curl_init')) {
-        error_log('Valid ID preview: PHP cURL extension is not enabled.');
+        error_log('TaliResQ Storage: PHP cURL extension is disabled.');
         return null;
+    }
+
+    $filePath = trim($filePath);
+
+    /*
+    |--------------------------------------------------------------------------
+    | SUPPORT FULL SUPABASE STORAGE URL
+    |--------------------------------------------------------------------------
+    */
+
+    if (filter_var($filePath, FILTER_VALIDATE_URL)) {
+
+        $parsedPath = parse_url($filePath, PHP_URL_PATH);
+
+        if (!$parsedPath) {
+            error_log('TaliResQ Storage: Invalid Storage URL.');
+            return null;
+        }
+
+        if (!preg_match(
+            '#/storage/v1/object/(?:sign|public|authenticated)/([^/]+)/(.+)$#',
+            $parsedPath,
+            $matches
+        )) {
+            error_log('TaliResQ Storage: Invalid stored Storage URL.');
+            return null;
+        }
+
+        $urlBucket = rawurldecode($matches[1]);
+
+        if ($urlBucket !== $bucket) {
+            error_log('TaliResQ Storage: Unexpected bucket.');
+            return null;
+        }
+
+        // Decode before encoding the object path again.
+        $filePath = rawurldecode($matches[2]);
     }
 
     /*
-     * Encode individual path segments.
-     * This preserves "/" between the user's folder and filename.
-     */
-    $segments = explode('/', trim($filePath, '/'));
+    |--------------------------------------------------------------------------
+    | CLEAN OBJECT PATH
+    |--------------------------------------------------------------------------
+    */
 
-    if (empty($segments) || in_array('', $segments, true)) {
-        error_log('Valid ID preview: Invalid Storage object path.');
+    $filePath = ltrim($filePath, '/');
+
+    if (strpos($filePath, $bucket . '/') === 0) {
+        $filePath = substr(
+            $filePath,
+            strlen($bucket) + 1
+        );
+    }
+
+    $segments = explode('/', $filePath);
+
+    if (
+        $filePath === '' ||
+        in_array('', $segments, true)
+    ) {
+        error_log('TaliResQ Storage: Invalid object path.');
         return null;
     }
 
-    $encodedPath = implode('/', array_map('rawurlencode', $segments));
+    $encodedPath = implode(
+        '/',
+        array_map('rawurlencode', $segments)
+    );
+
+    /*
+    |--------------------------------------------------------------------------
+    | CREATE SIGNED URL REQUEST
+    |--------------------------------------------------------------------------
+    */
 
     $endpoint = $supabaseUrl
-        . '/storage/v1/object/sign/resident-valid-ids/'
+        . '/storage/v1/object/sign/'
+        . rawurlencode($bucket)
+        . '/'
         . $encodedPath;
 
     $payload = json_encode([
-        'expiresIn' => 300
+        'expiresIn' => 3600
     ]);
+
+    if ($payload === false) {
+        error_log('TaliResQ Storage: Unable to encode request.');
+        return null;
+    }
 
     $ch = curl_init($endpoint);
 
@@ -122,41 +215,72 @@ function createValidIdSignedUrl(?string $filePath): ?string
         CURLOPT_RETURNTRANSFER => true,
         CURLOPT_POST => true,
         CURLOPT_POSTFIELDS => $payload,
+
         CURLOPT_HTTPHEADER => [
             'Content-Type: application/json',
             'apikey: ' . $serviceRoleKey,
             'Authorization: Bearer ' . $serviceRoleKey
         ],
-        CURLOPT_CONNECTTIMEOUT => 10,
-        CURLOPT_TIMEOUT => 20
+
+        CURLOPT_CONNECTTIMEOUT => 15,
+        CURLOPT_TIMEOUT => 30,
+        CURLOPT_SSL_VERIFYPEER => true,
+        CURLOPT_SSL_VERIFYHOST => 2
     ]);
 
     $response = curl_exec($ch);
-    $httpCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
-
-    if ($response === false) {
-        error_log('Valid ID signed URL cURL error: ' . curl_error($ch));
-        curl_close($ch);
-        return null;
-    }
+    $httpCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    $curlError = curl_error($ch);
 
     curl_close($ch);
 
-    if ($httpCode < 200 || $httpCode >= 300) {
-        error_log('Valid ID signed URL request returned HTTP ' . $httpCode);
+    /*
+    |--------------------------------------------------------------------------
+    | HANDLE CURL ERRORS
+    |--------------------------------------------------------------------------
+    */
+
+    if ($response === false) {
+        error_log('TaliResQ Storage cURL error: ' . $curlError);
         return null;
     }
+
+    /*
+    |--------------------------------------------------------------------------
+    | HANDLE SUPABASE RESPONSE
+    |--------------------------------------------------------------------------
+    */
 
     $result = json_decode($response, true);
 
-    if (!is_array($result) || empty($result['signedURL'])) {
-        error_log('Valid ID signed URL response did not contain signedURL.');
+    if ($httpCode < 200 || $httpCode >= 300) {
+
+        error_log(
+            'TaliResQ Storage HTTP '
+            . $httpCode
+            . ': '
+            . substr($response, 0, 1500)
+        );
+
         return null;
     }
 
+    if (
+        !is_array($result) ||
+        empty($result['signedURL'])
+    ) {
+        error_log('TaliResQ Storage: Missing signedURL.');
+        return null;
+    }
+
+    /*
+    |--------------------------------------------------------------------------
+    | RETURN SIGNED URL
+    |--------------------------------------------------------------------------
+    */
+
     $signedPath = $result['signedURL'];
 
-    // Some Supabase responses return an absolute URL.
     if (
         strpos($signedPath, 'https://') === 0 ||
         strpos($signedPath, 'http://') === 0
@@ -164,13 +288,17 @@ function createValidIdSignedUrl(?string $filePath): ?string
         return $signedPath;
     }
 
-    // Other responses return a relative Storage URL.
-    return $supabaseUrl . '/storage/v1' . (
-        strpos($signedPath, '/') === 0
-        ? $signedPath
-        : '/' . $signedPath
-    );
+    if (strpos($signedPath, '/storage/v1/') === 0) {
+        return $supabaseUrl . $signedPath;
+    }
+
+    if (strpos($signedPath, '/') === 0) {
+        return $supabaseUrl . '/storage/v1' . $signedPath;
+    }
+
+    return $supabaseUrl . '/storage/v1/' . $signedPath;
 }
+
 
 /*
 |--------------------------------------------------------------------------
@@ -186,12 +314,10 @@ if (empty($_SESSION['csrf_token'])) {
 |--------------------------------------------------------------------------
 | VERIFY / REJECT RESIDENT
 |--------------------------------------------------------------------------
-| Only pending resident applications can be reviewed.
-| Existing enum values: pending, verified, rejected.
-|--------------------------------------------------------------------------
 */
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+
     $submittedToken = $_POST['csrf_token'] ?? '';
 
     if (
@@ -218,25 +344,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         redirectWithMessage('danger', 'Invalid verification action.');
     }
 
-    $newStatus = ($action === 'verify') ? 'approved' : 'declined';
+    // Match the existing verification enum values.
+    $newStatus = ($action === 'verify')
+        ? 'verified'
+        : 'rejected';
 
     try {
+
         $updateStmt = $pdo->prepare("
-    UPDATE public.users
-    SET verification_status = CAST(:new_status AS public.verification_status),
-        updated_at = NOW()
-    WHERE id = CAST(:resident_id AS UUID)
-      AND role::text = 'resident'
-      AND verification_status::text = 'pending'
-    RETURNING fullname
-");
+            UPDATE public.users
+            SET
+                verification_status =
+                    CAST(:new_status AS public.verification_status),
+                updated_at = NOW()
+            WHERE id = CAST(:resident_id AS UUID)
+              AND role::text = 'resident'
+              AND verification_status::text = 'pending'
+            RETURNING fullname
+        ");
 
         $updateStmt->execute([
             ':new_status' => $newStatus,
             ':resident_id' => $residentId
         ]);
 
-        $updatedResident = $updateStmt->fetch();
+        $updatedResident = $updateStmt->fetch(PDO::FETCH_ASSOC);
 
         if (!$updatedResident) {
             redirectWithMessage(
@@ -258,26 +390,35 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             'warning',
             $residentName . '\'s residency application has been rejected.'
         );
-    } catch (PDOException $e) {
-        error_log('Resident verification update failed: ' . $e->getMessage());
+    } catch (PDOException $exception) {
+
+        error_log(
+            'TaliResQ verification update failed: '
+                . $exception->getMessage()
+        );
 
         redirectWithMessage(
             'danger',
-            'Unable to update resident verification. Please try again.'
+            'Unable to update resident verification. Please check the database configuration.'
         );
     }
 }
 
 /*
 |--------------------------------------------------------------------------
-| SEARCH AND STATUS FILTER
+| SEARCH AND FILTER
 |--------------------------------------------------------------------------
 */
 
 $search = trim($_GET['search'] ?? '');
 $filter = trim($_GET['status'] ?? 'all');
 
-$allowedFilters = ['all', 'pending', 'verified', 'rejected'];
+$allowedFilters = [
+    'all',
+    'pending',
+    'verified',
+    'rejected'
+];
 
 if (!in_array($filter, $allowedFilters, true)) {
     $filter = 'all';
@@ -290,6 +431,7 @@ if (!in_array($filter, $allowedFilters, true)) {
 */
 
 try {
+
     $countsStmt = $pdo->query("
         SELECT
             COUNT(*) AS total,
@@ -310,7 +452,7 @@ try {
         WHERE role::text = 'resident'
     ");
 
-    $countsRow = $countsStmt->fetch();
+    $countsRow = $countsStmt->fetch(PDO::FETCH_ASSOC);
 
     $counts = [
         'total' => (int)($countsRow['total'] ?? 0),
@@ -318,18 +460,22 @@ try {
         'verified' => (int)($countsRow['verified'] ?? 0),
         'rejected' => (int)($countsRow['rejected'] ?? 0)
     ];
-} catch (PDOException $e) {
-    error_log('Resident statistics failed: ' . $e->getMessage());
-    die('Unable to retrieve resident statistics.');
+} catch (PDOException $exception) {
+
+    error_log('TaliResQ resident statistics: ' . $exception->getMessage());
+
+    http_response_code(500);
+    exit('Unable to retrieve resident statistics.');
 }
 
 /*
 |--------------------------------------------------------------------------
-| RESIDENT RECORDS
+| LOAD RESIDENT RECORDS
 |--------------------------------------------------------------------------
 */
 
 try {
+
     $sql = "
         SELECT
             id,
@@ -344,18 +490,25 @@ try {
             status,
             created_at,
             updated_at
+
         FROM public.users
+
         WHERE role::text = 'resident'
     ";
 
     $params = [];
 
     if ($filter !== 'all') {
-        $sql .= " AND verification_status::text = :verification_status";
+
+        $sql .= "
+            AND verification_status::text = :verification_status
+        ";
+
         $params[':verification_status'] = $filter;
     }
 
     if ($search !== '') {
+
         $sql .= "
             AND (
                 fullname ILIKE :search_name
@@ -378,22 +531,31 @@ try {
     $residentsStmt = $pdo->prepare($sql);
     $residentsStmt->execute($params);
 
-    $residents = $residentsStmt->fetchAll();
+    $residents = $residentsStmt->fetchAll(PDO::FETCH_ASSOC);
 
     /*
-     * Generate signed URLs only for records currently displayed.
-     * The URLs are temporary and are not saved in the database.
-     */
+    |--------------------------------------------------------------------------
+    | GENERATE TEMPORARY SIGNED URLS
+    |--------------------------------------------------------------------------
+    */
+
     foreach ($residents as &$resident) {
+
         $resident['valid_id_url'] = !empty($resident['valid_id'])
             ? createValidIdSignedUrl($resident['valid_id'])
             : null;
     }
 
     unset($resident);
-} catch (PDOException $e) {
-    error_log('Resident records loading failed: ' . $e->getMessage());
-    die('Unable to retrieve resident records. Please check the database configuration.');
+} catch (PDOException $exception) {
+
+    error_log(
+        'TaliResQ resident records: '
+            . $exception->getMessage()
+    );
+
+    http_response_code(500);
+    exit('Unable to retrieve resident records.');
 }
 
 /*
@@ -403,6 +565,7 @@ try {
 */
 
 $flash = $_SESSION['verification_flash'] ?? null;
+
 unset($_SESSION['verification_flash']);
 
 ?>
@@ -411,7 +574,9 @@ unset($_SESSION['verification_flash']);
 <html lang="en">
 
 <head>
+
     <meta charset="UTF-8">
+
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
 
     <title>User Verification | TaliResQ</title>
@@ -425,6 +590,7 @@ unset($_SESSION['verification_flash']);
         href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.1/font/bootstrap-icons.css">
 
     <link rel="stylesheet" href="assets/style.css?v=20261114i">
+
     <link rel="icon" type="image/png" href="assets/log.png">
 
     <style>
@@ -486,12 +652,6 @@ unset($_SESSION['verification_flash']);
             align-items: center;
             gap: 14px;
             box-shadow: 0 3px 12px rgba(5, 34, 65, .035);
-            transition: transform .2s ease, box-shadow .2s ease;
-        }
-
-        .stat-card:hover {
-            transform: translateY(-2px);
-            box-shadow: 0 5px 16px rgba(5, 34, 65, .07);
         }
 
         .stat-icon {
@@ -613,14 +773,12 @@ unset($_SESSION['verification_flash']);
             border-radius: 8px;
             font-size: 12px;
             color: #212529 !important;
-            -webkit-text-fill-color: #212529 !important;
             background: #fff !important;
             box-shadow: none;
         }
 
         .filter-area .form-control::placeholder {
             color: #6c757d !important;
-            -webkit-text-fill-color: #6c757d !important;
             opacity: 1;
         }
 
@@ -746,36 +904,20 @@ unset($_SESSION['verification_flash']);
             color: #986817;
         }
 
-        .status-verified {
-            background: #e8f5ed;
-            color: #287747;
-        }
-
-        .status-rejected {
-            background: #fcebea;
-            color: #b33c32;
-        }
-
-        .status-unknown {
-            background: #f0f1f3;
-            color: #687381;
-        }
-
+        .status-verified,
         .account-active {
             background: #e8f5ed;
             color: #287747;
         }
 
-        .account-inactive {
-            background: #f0f1f3;
-            color: #687381;
-        }
-
+        .status-rejected,
         .account-suspended {
             background: #fcebea;
             color: #b33c32;
         }
 
+        .account-inactive,
+        .status-unknown,
         .account-unknown {
             background: #f0f1f3;
             color: #687381;
@@ -812,7 +954,6 @@ unset($_SESSION['verification_flash']);
         .btn-view:hover {
             color: #fff;
             background: var(--blue);
-            border-color: var(--blue);
         }
 
         .btn-verify {
@@ -835,7 +976,6 @@ unset($_SESSION['verification_flash']);
         .btn-reject:hover {
             color: #fff;
             background: #b33c32;
-            border-color: #b33c32;
         }
 
         .empty-state {
@@ -965,7 +1105,7 @@ unset($_SESSION['verification_flash']);
             margin-top: 10px;
         }
 
-        @media(max-width: 1100px) {
+        @media(max-width:1100px) {
             .stats-grid {
                 grid-template-columns: repeat(2, minmax(0, 1fr));
             }
@@ -975,14 +1115,14 @@ unset($_SESSION['verification_flash']);
             }
         }
 
-        @media(max-width: 992px) {
+        @media(max-width:992px) {
             .main-content {
                 margin-left: 0;
                 padding: 18px;
             }
         }
 
-        @media(max-width: 650px) {
+        @media(max-width:650px) {
             .verification-header {
                 align-items: flex-start;
             }
@@ -1042,6 +1182,7 @@ unset($_SESSION['verification_flash']);
             }
         }
     </style>
+
 </head>
 
 <body>
@@ -1049,12 +1190,18 @@ unset($_SESSION['verification_flash']);
     <?php include __DIR__ . '/sidebar.php'; ?>
 
     <main class="main-content">
+
         <div class="dashboard-wrapper">
 
             <!-- PAGE HEADER -->
+
             <div class="verification-header">
+
                 <div>
-                    <h2 class="dashboard-title admin-page-title">USER VERIFICATION</h2>
+                    <h2 class="dashboard-title admin-page-title">
+                        USER VERIFICATION
+                    </h2>
+
                     <p class="page-description">
                         Review resident registration details and verify residency applications.
                     </p>
@@ -1063,13 +1210,17 @@ unset($_SESSION['verification_flash']);
                 <div class="header-icon">
                     <i class="bi bi-person-check-fill"></i>
                 </div>
+
             </div>
 
             <!-- FLASH MESSAGE -->
+
             <?php if ($flash): ?>
+
                 <div
                     class="alert alert-<?= e($flash['type']); ?> alert-dismissible fade show"
                     role="alert">
+
                     <i class="bi bi-<?=
                                     $flash['type'] === 'success'
                                         ? 'check-circle-fill'
@@ -1082,20 +1233,25 @@ unset($_SESSION['verification_flash']);
                         type="button"
                         class="btn-close"
                         data-bs-dismiss="alert"
-                        aria-label="Close"></button>
+                        aria-label="Close">
+                    </button>
+
                 </div>
+
             <?php endif; ?>
 
             <!-- STATISTICS -->
+
             <div class="stats-grid">
 
                 <div class="stat-card">
                     <div class="stat-icon navy">
                         <i class="bi bi-people-fill"></i>
                     </div>
+
                     <div>
                         <div class="stat-label">Total Residents</div>
-                        <div class="stat-value"><?= (int)$counts['total']; ?></div>
+                        <div class="stat-value"><?= $counts['total']; ?></div>
                     </div>
                 </div>
 
@@ -1103,9 +1259,10 @@ unset($_SESSION['verification_flash']);
                     <div class="stat-icon orange">
                         <i class="bi bi-hourglass-split"></i>
                     </div>
+
                     <div>
                         <div class="stat-label">Pending Review</div>
-                        <div class="stat-value"><?= (int)$counts['pending']; ?></div>
+                        <div class="stat-value"><?= $counts['pending']; ?></div>
                     </div>
                 </div>
 
@@ -1113,9 +1270,10 @@ unset($_SESSION['verification_flash']);
                     <div class="stat-icon green">
                         <i class="bi bi-patch-check-fill"></i>
                     </div>
+
                     <div>
                         <div class="stat-label">Verified</div>
-                        <div class="stat-value"><?= (int)$counts['verified']; ?></div>
+                        <div class="stat-value"><?= $counts['verified']; ?></div>
                     </div>
                 </div>
 
@@ -1123,43 +1281,55 @@ unset($_SESSION['verification_flash']);
                     <div class="stat-icon red">
                         <i class="bi bi-x-circle-fill"></i>
                     </div>
+
                     <div>
                         <div class="stat-label">Rejected</div>
-                        <div class="stat-value"><?= (int)$counts['rejected']; ?></div>
+                        <div class="stat-value"><?= $counts['rejected']; ?></div>
                     </div>
                 </div>
 
             </div>
 
             <!-- RESIDENT TABLE -->
+
             <div class="dash-card">
 
                 <div class="history-header">
+
                     <div>
+
                         <div class="section-heading">
+
                             <div class="section-icon">
                                 <i class="bi bi-person-lines-fill"></i>
                             </div>
 
-                            <h3 class="card-title">Registered Residents</h3>
+                            <h3 class="card-title">
+                                Registered Residents
+                            </h3>
+
                         </div>
 
                         <p class="card-description">
                             Review resident information, uploaded valid IDs, and verification status.
                         </p>
+
                     </div>
 
                     <span class="history-count">
                         <i class="bi bi-people me-1"></i>
                         <?= count($residents); ?> matching residents
                     </span>
+
                 </div>
 
                 <!-- SEARCH AND FILTER -->
+
                 <form
                     method="GET"
                     action="user-verification.php"
                     class="filter-area">
+
                     <input
                         type="search"
                         name="search"
@@ -1168,6 +1338,7 @@ unset($_SESSION['verification_flash']);
                         value="<?= e($search); ?>">
 
                     <select name="status" class="form-select">
+
                         <option value="all" <?= $filter === 'all' ? 'selected' : ''; ?>>
                             All Statuses
                         </option>
@@ -1183,21 +1354,33 @@ unset($_SESSION['verification_flash']);
                         <option value="rejected" <?= $filter === 'rejected' ? 'selected' : ''; ?>>
                             Rejected
                         </option>
+
                     </select>
 
                     <button type="submit" class="filter-button">
-                        <i class="bi bi-search me-1"></i>Filter
+                        <i class="bi bi-search me-1"></i>
+                        Filter
                     </button>
 
                     <?php if ($search !== '' || $filter !== 'all'): ?>
-                        <a href="user-verification.php" class="clear-filter">
-                            <i class="bi bi-x-circle me-1"></i>Clear filters
+
+                        <a
+                            href="user-verification.php"
+                            class="clear-filter">
+
+                            <i class="bi bi-x-circle me-1"></i>
+                            Clear filters
+
                         </a>
+
                     <?php endif; ?>
+
                 </form>
 
                 <!-- TABLE -->
+
                 <div class="table-responsive">
+
                     <table class="table table-hover resident-table">
 
                         <thead>
@@ -1219,6 +1402,7 @@ unset($_SESSION['verification_flash']);
                                 <?php foreach ($residents as $resident): ?>
 
                                     <?php
+
                                     $name = $resident['fullname'] ?? 'Unknown Resident';
 
                                     $initial = function_exists('mb_substr')
@@ -1229,6 +1413,7 @@ unset($_SESSION['verification_flash']);
                                         : strtoupper(substr($name, 0, 1));
 
                                     $verification = $resident['verification_status'] ?? 'pending';
+
                                     $accountStatus = $resident['status'] ?? 'unknown';
 
                                     $createdTimestamp = !empty($resident['created_at'])
@@ -1242,12 +1427,15 @@ unset($_SESSION['verification_flash']);
                                             JSON_HEX_TAG |
                                             JSON_HEX_AMP
                                     );
+
                                     ?>
 
                                     <tr>
 
                                         <!-- RESIDENT -->
+
                                         <td>
+
                                             <div class="d-flex align-items-center gap-2">
 
                                                 <span class="resident-avatar">
@@ -1255,6 +1443,7 @@ unset($_SESSION['verification_flash']);
                                                 </span>
 
                                                 <div>
+
                                                     <div class="resident-name">
                                                         <?= e($name); ?>
                                                     </div>
@@ -1262,61 +1451,81 @@ unset($_SESSION['verification_flash']);
                                                     <div class="resident-email">
                                                         <?= e($resident['email'] ?? ''); ?>
                                                     </div>
+
                                                 </div>
 
                                             </div>
+
                                         </td>
 
                                         <!-- CONTACT -->
+
                                         <td>
                                             <?= e($resident['contact_number'] ?? 'N/A'); ?>
                                         </td>
 
                                         <!-- BARANGAY -->
+
                                         <td>
                                             <i class="bi bi-geo-alt me-1"></i>
                                             <?= e($resident['barangay'] ?? 'N/A'); ?>
                                         </td>
 
                                         <!-- REGISTRATION DATE -->
+
                                         <td class="resident-date">
+
                                             <?= $createdTimestamp
                                                 ? e(date('M d, Y', $createdTimestamp))
                                                 : 'N/A';
                                             ?>
+
                                         </td>
 
                                         <!-- VERIFICATION STATUS -->
+
                                         <td>
+
                                             <span class="status-badge <?= e(statusClass($verification)); ?>">
 
                                                 <?php if ($verification === 'verified'): ?>
+
                                                     <i class="bi bi-check-circle-fill"></i>
 
                                                 <?php elseif ($verification === 'rejected'): ?>
+
                                                     <i class="bi bi-x-circle-fill"></i>
 
                                                 <?php else: ?>
+
                                                     <i class="bi bi-clock-fill"></i>
+
                                                 <?php endif; ?>
 
                                                 <?= e(ucfirst($verification)); ?>
 
                                             </span>
+
                                         </td>
 
                                         <!-- ACCOUNT STATUS -->
+
                                         <td>
+
                                             <span class="account-badge <?= e(accountStatusClass($accountStatus)); ?>">
                                                 <?= e(ucfirst($accountStatus)); ?>
                                             </span>
+
                                         </td>
 
                                         <!-- ACTIONS -->
+
                                         <td>
+
                                             <div class="action-buttons">
 
                                                 <!-- VIEW -->
+
                                                 <button
                                                     type="button"
                                                     class="btn btn-view"
@@ -1325,16 +1534,20 @@ unset($_SESSION['verification_flash']);
                                                     data-resident="<?= e($residentJson ?: '{}'); ?>"
                                                     title="View resident details"
                                                     aria-label="View resident details">
+
                                                     <i class="bi bi-eye"></i>
+
                                                 </button>
 
                                                 <?php if ($verification === 'pending'): ?>
 
                                                     <!-- VERIFY -->
+
                                                     <form
                                                         method="POST"
                                                         action="user-verification.php"
                                                         onsubmit="return confirm('Verify this resident?');">
+
                                                         <input
                                                             type="hidden"
                                                             name="csrf_token"
@@ -1353,17 +1566,21 @@ unset($_SESSION['verification_flash']);
                                                         <button
                                                             type="submit"
                                                             class="btn btn-verify"
-                                                            title="Verify resident"
-                                                            aria-label="Verify resident">
+                                                            title="Verify resident">
+
                                                             <i class="bi bi-check-lg"></i>
+
                                                         </button>
+
                                                     </form>
 
                                                     <!-- REJECT -->
+
                                                     <form
                                                         method="POST"
                                                         action="user-verification.php"
                                                         onsubmit="return confirm('Reject this residency application?');">
+
                                                         <input
                                                             type="hidden"
                                                             name="csrf_token"
@@ -1382,15 +1599,18 @@ unset($_SESSION['verification_flash']);
                                                         <button
                                                             type="submit"
                                                             class="btn btn-reject"
-                                                            title="Reject application"
-                                                            aria-label="Reject application">
+                                                            title="Reject application">
+
                                                             <i class="bi bi-x-lg"></i>
+
                                                         </button>
+
                                                     </form>
 
                                                 <?php endif; ?>
 
                                             </div>
+
                                         </td>
 
                                     </tr>
@@ -1400,6 +1620,7 @@ unset($_SESSION['verification_flash']);
                             <?php else: ?>
 
                                 <tr>
+
                                     <td colspan="7" class="empty-state">
 
                                         <div class="empty-icon">
@@ -1407,26 +1628,33 @@ unset($_SESSION['verification_flash']);
                                         </div>
 
                                         <strong>
+
                                             <?= ($search !== '' || $filter !== 'all')
                                                 ? 'No matching residents found.'
                                                 : 'No resident records available yet.';
                                             ?>
+
                                         </strong>
 
                                         <span>
+
                                             <?= ($search !== '' || $filter !== 'all')
                                                 ? 'Try changing your search term or status filter.'
                                                 : 'Resident registrations will appear here.';
                                             ?>
+
                                         </span>
 
                                     </td>
+
                                 </tr>
 
                             <?php endif; ?>
 
                         </tbody>
+
                     </table>
+
                 </div>
 
                 <div class="text-secondary small mt-3">
@@ -1434,16 +1662,20 @@ unset($_SESSION['verification_flash']);
                 </div>
 
             </div>
+
         </div>
+
     </main>
 
     <!-- RESIDENT DETAILS MODAL -->
+
     <div
         class="modal fade"
         id="residentModal"
         tabindex="-1"
         aria-labelledby="residentModalTitle"
         aria-hidden="true">
+
         <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
 
             <div class="modal-content shadow">
@@ -1451,6 +1683,7 @@ unset($_SESSION['verification_flash']);
                 <div class="modal-header">
 
                     <div>
+
                         <h5 class="modal-title fw-bold" id="residentModalTitle">
                             Resident Information
                         </h5>
@@ -1458,13 +1691,15 @@ unset($_SESSION['verification_flash']);
                         <small class="text-secondary">
                             Registration details and residency information
                         </small>
+
                     </div>
 
                     <button
                         type="button"
                         class="btn-close"
                         data-bs-dismiss="modal"
-                        aria-label="Close"></button>
+                        aria-label="Close">
+                    </button>
 
                 </div>
 
@@ -1508,13 +1743,13 @@ unset($_SESSION['verification_flash']);
 
                     <hr>
 
-                    <h6 class="fw-bold mb-3" style="color: var(--navy);">
+                    <h6 class="fw-bold mb-3" style="color:var(--navy);">
                         <i class="bi bi-card-image me-1"></i>
                         Uploaded Valid ID
                     </h6>
 
                     <div id="validIdContainer" class="valid-id-box">
-                        No valid ID uploaded.
+                        Select a resident to view their uploaded ID.
                     </div>
 
                 </div>
@@ -1525,41 +1760,59 @@ unset($_SESSION['verification_flash']);
                         type="button"
                         class="btn btn-secondary btn-sm px-3"
                         data-bs-dismiss="modal">
+
                         Close
+
                     </button>
 
                 </div>
 
             </div>
+
         </div>
+
     </div>
 
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
 
     <script>
+        /*
+|--------------------------------------------------------------------------
+| RESIDENT DETAILS AND ID PREVIEW
+|--------------------------------------------------------------------------
+*/
+
         const residentModal = document.getElementById('residentModal');
 
         residentModal.addEventListener('show.bs.modal', function(event) {
 
             const trigger = event.relatedTarget;
+
             let resident = {};
 
             try {
+
                 resident = JSON.parse(
                     trigger.getAttribute('data-resident') || '{}'
                 );
+
             } catch (error) {
+
                 console.error('Unable to read resident information.', error);
+
             }
 
             /*
             |--------------------------------------------------------------------------
-            | RESIDENT DETAILS
+            | DISPLAY RESIDENT DETAILS
             |--------------------------------------------------------------------------
             */
 
             const setText = (id, value) => {
-                document.getElementById(id).textContent = value || 'N/A';
+
+                document.getElementById(id).textContent =
+                    value || 'N/A';
+
             };
 
             setText('modalName', resident.fullname);
@@ -1582,22 +1835,28 @@ unset($_SESSION['verification_flash']);
             container.replaceChildren();
 
             if (!resident.valid_id) {
-                container.textContent = 'No valid ID uploaded by this resident.';
+
+                container.textContent =
+                    'No valid ID uploaded by this resident.';
+
                 return;
             }
 
             if (!resident.valid_id_url) {
+
                 container.textContent =
-                    'The ID file exists, but its preview could not be generated. Please check the Supabase Storage server configuration.';
+                    'The ID file exists, but its preview could not be generated. Check the Supabase Storage configuration and the Apache error log.';
+
                 return;
             }
 
-            // Stored Storage object path.
+            // Uploaded ID reference.
             const reference = document.createElement('p');
 
             reference.className = 'mb-2 fw-semibold';
             reference.style.fontSize = '11px';
-            reference.textContent = 'Uploaded ID reference: ' + resident.valid_id;
+            reference.textContent =
+                'Uploaded ID reference: ' + resident.valid_id;
 
             container.appendChild(reference);
 
@@ -1606,7 +1865,7 @@ unset($_SESSION['verification_flash']);
 
             previewWrapper.className = 'valid-id-preview-wrapper';
 
-            // ID image.
+            // Image preview.
             const image = document.createElement('img');
 
             image.className = 'valid-id-preview';
@@ -1623,9 +1882,10 @@ unset($_SESSION['verification_flash']);
                 errorMessage.className = 'valid-id-error';
 
                 errorMessage.textContent =
-                    'Unable to display the uploaded ID. The file may be unavailable or the signed link may have expired.';
+                    'Unable to display the uploaded ID. The signed URL may have expired, or the file may not be a supported image.';
 
                 previewWrapper.appendChild(errorMessage);
+
             };
 
             previewWrapper.appendChild(image);
@@ -1653,22 +1913,28 @@ unset($_SESSION['verification_flash']);
             );
 
             actions.appendChild(openLink);
+
             previewWrapper.appendChild(actions);
 
             container.appendChild(previewWrapper);
+
         });
 
         /*
         |--------------------------------------------------------------------------
-        | CLEAR MODAL CONTENT WHEN CLOSED
+        | CLEAR MODAL WHEN CLOSED
         |--------------------------------------------------------------------------
         */
 
         residentModal.addEventListener('hidden.bs.modal', function() {
+
             const container = document.getElementById('validIdContainer');
 
             container.replaceChildren();
-            container.textContent = 'No valid ID uploaded.';
+
+            container.textContent =
+                'Select a resident to view their uploaded ID.';
+
         });
     </script>
 
