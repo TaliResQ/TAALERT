@@ -1,41 +1,33 @@
-<?php
-declare(strict_types=1);
 
-session_start();
+<?php
+// admin/assets/live-incidents.php
 
 header('Content-Type: application/json; charset=utf-8');
-header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
-header('Pragma: no-cache');
+header('Cache-Control: no-store, no-cache, must-revalidate');
 
 try {
+    // Adjust this path if your config/db.php is located elsewhere.
     require_once __DIR__ . '/../../config/db.php';
 
-    if (!isset($pdo) || !($pdo instanceof PDO)) {
-        throw new RuntimeException('PDO database connection is unavailable.');
-    }
-
-    /*
-     * SECURITY:
-     * Add the same server-side session/role authorization used by your
-     * existing admin pages before returning incident data.
-     *
-     * Do not rely on hiding the page or its URL as access control.
-     */
-
+    // Uses the PDO connection from config/db.php.
     $sql = "
         SELECT
-            incident_id AS id,
+            id,
+            report_id,
             category,
             location,
-            NULL::numeric AS latitude,
-            NULL::numeric AS longitude,
-            priority_level,
-            status AS incident_status,
-            created_at
+            description,
+            photo_url,
+            latitude,
+            longitude,
+            priority AS priority_level,
+            created_at,
+            CASE
+                WHEN resolved_at IS NULL THEN 'Active'
+                ELSE 'Resolved'
+            END AS incident_status
         FROM public.incidents
-        WHERE resolved_at IS NULL
         ORDER BY created_at DESC
-        LIMIT 500
     ";
 
     $stmt = $pdo->prepare($sql);
@@ -43,41 +35,18 @@ try {
 
     $incidents = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
-    foreach ($incidents as &$incident) {
-        $incident['latitude'] =
-            isset($incident['latitude']) &&
-            is_numeric($incident['latitude'])
-                ? (float) $incident['latitude']
-                : null;
-
-        $incident['longitude'] =
-            isset($incident['longitude']) &&
-            is_numeric($incident['longitude'])
-                ? (float) $incident['longitude']
-                : null;
-    }
-
-    unset($incident);
-
-    echo json_encode(
-        [
-            'success' => true,
-            'data' => $incidents
-        ],
-        JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE
-    );
+    echo json_encode([
+        'success' => true,
+        'data' => $incidents
+    ], JSON_INVALID_UTF8_SUBSTITUTE);
 
 } catch (Throwable $e) {
-    error_log('TaliResq live incidents error: ' . $e->getMessage());
+    error_log('Live incidents API error: ' . $e->getMessage());
 
     http_response_code(500);
 
-    echo json_encode(
-        [
-            'success' => false,
-            'message' => 'Unable to retrieve active incidents.',
-            'data' => []
-        ],
-        JSON_UNESCAPED_UNICODE
-    );
+    echo json_encode([
+        'success' => false,
+        'message' => 'Unable to retrieve submitted incident reports.'
+    ]);
 }

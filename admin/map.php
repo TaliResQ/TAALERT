@@ -371,12 +371,19 @@ $current_page = 'map.php';
                 });
             }
 
+
             function updateSummary(incidents) {
+                const activeReports = incidents.filter(
+                    item => item.incident_status === 'Active'
+                );
+
                 document.getElementById('activeIncidentCount').textContent =
-                    incidents.length;
+                    activeReports.length;
 
                 document.getElementById('highPriorityCount').textContent =
-                    incidents.filter(item => isHighPriority(item.priority_level)).length;
+                    incidents.filter(item =>
+                        isHighPriority(item.priority_level)
+                    ).length;
 
                 document.getElementById('lastUpdated').textContent =
                     new Date().toLocaleTimeString('en-PH', {
@@ -386,23 +393,58 @@ $current_page = 'map.php';
                     });
             }
 
+
+
             function incidentPopup(incident) {
-                const category = escapeHtml(safeText(incident.category, 'Incident'));
-                const location = escapeHtml(safeText(incident.location));
-                const priority = escapeHtml(safeText(incident.priority_level, 'Unspecified'));
-                const status = escapeHtml(safeText(incident.incident_status, 'Unspecified'));
-                const date = escapeHtml(formatDate(incident.created_at));
+                const category = escapeHtml(
+                    safeText(incident.category, 'Incident')
+                );
+
+                const location = escapeHtml(
+                    safeText(incident.location)
+                );
+
+                const description = escapeHtml(
+                    safeText(incident.description)
+                );
+
+                const priority = escapeHtml(
+                    safeText(incident.priority_level, 'Unspecified')
+                );
+
+                const status = escapeHtml(
+                    safeText(incident.incident_status, 'Unspecified')
+                );
+
+                const reportId = escapeHtml(
+                    safeText(incident.report_id, String(incident.id))
+                );
+
+                const date = escapeHtml(
+                    formatDate(incident.created_at)
+                );
+
+                const photo = incident.photo_url ?
+                    `<p><a href="${escapeHtml(incident.photo_url)}"
+             target="_blank" rel="noopener noreferrer">
+             View submitted photo</a></p>` :
+                    '';
 
                 return `
-            <div class="incident-popup">
-                <strong>${category}</strong>
-                <p><b>Location:</b> ${location}</p>
-                <p><b>Priority:</b> ${priority}</p>
-                <p><b>Status:</b> ${status}</p>
-                <p><b>Reported:</b> ${date}</p>
-            </div>
-        `;
+        <div class="incident-popup">
+            <strong>${category}</strong>
+            <hr>
+            <p><b>Report ID:</b> ${reportId}</p>
+            <p><b>Location:</b> ${location}</p>
+            <p><b>Description:</b> ${description}</p>
+            <p><b>Priority:</b> ${priority}</p>
+            <p><b>Status:</b> ${status}</p>
+            <p><b>Date reported:</b> ${date}</p>
+            ${photo}
+        </div>
+    `;
             }
+
 
             function renderIncidents(incidents) {
                 currentIncidents = incidents;
@@ -421,8 +463,7 @@ $current_page = 'map.php';
                         color: '#ffffff',
                         weight: 2,
                         fillColor: isHighPriority(incident.priority_level) ?
-                            '#c62828' :
-                            '#147d92',
+                            '#c62828' : '#147d92',
                         fillOpacity: 0.95
                     });
 
@@ -444,7 +485,7 @@ $current_page = 'map.php';
 
                 if (incidents.length === 0) {
                     incidentList.innerHTML =
-                        '<p class="empty-state">No active incidents.</p>';
+                        '<p class="empty-state">No submitted incident reports found.</p>';
                     return;
                 }
 
