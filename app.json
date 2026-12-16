@@ -8,9 +8,11 @@
     "icon": "./assets/images/icon.png",
     "scheme": "taalertmobile",
     "userInterfaceStyle": "automatic",
+
     "ios": {
       "supportsTablet": true
     },
+
     "android": {
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
@@ -20,12 +22,22 @@
       },
       "predictiveBackGestureEnabled": false
     },
+
     "web": {
       "output": "static",
       "favicon": "./assets/images/favicon.png"
     },
+
     "plugins": [
       "expo-router",
+
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Allow TaliResQ to access your location when submitting an incident report."
+        }
+      ],
+
       [
         "expo-splash-screen",
         {
@@ -38,6 +50,7 @@
           }
         }
       ],
+
       "expo-font",
       "expo-image",
       "expo-status-bar",
@@ -45,6 +58,7 @@
       "expo-asset",
       "@react-native-community/datetimepicker"
     ],
+
     "experiments": {
       "typedRoutes": true,
       "reactCompiler": true
