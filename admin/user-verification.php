@@ -1,4 +1,3 @@
-
 <?php
 /*
 |--------------------------------------------------------------------------
@@ -168,8 +167,8 @@ function createValidIdSignedUrl(?string $filePath): ?string
     // Other responses return a relative Storage URL.
     return $supabaseUrl . '/storage/v1' . (
         strpos($signedPath, '/') === 0
-            ? $signedPath
-            : '/' . $signedPath
+        ? $signedPath
+        : '/' . $signedPath
     );
 }
 
@@ -219,18 +218,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         redirectWithMessage('danger', 'Invalid verification action.');
     }
 
-    $newStatus = ($action === 'verify') ? 'verified' : 'rejected';
+    $newStatus = ($action === 'verify') ? 'approved' : 'declined';
 
     try {
         $updateStmt = $pdo->prepare("
-            UPDATE public.users
-            SET verification_status = :new_status,
-                updated_at = NOW()
-            WHERE id = CAST(:resident_id AS UUID)
-              AND role::text = 'resident'
-              AND verification_status::text = 'pending'
-            RETURNING fullname
-        ");
+    UPDATE public.users
+    SET verification_status = CAST(:new_status AS public.verification_status),
+        updated_at = NOW()
+    WHERE id = CAST(:resident_id AS UUID)
+      AND role::text = 'resident'
+      AND verification_status::text = 'pending'
+    RETURNING fullname
+");
 
         $updateStmt->execute([
             ':new_status' => $newStatus,
@@ -259,7 +258,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             'warning',
             $residentName . '\'s residency application has been rejected.'
         );
-
     } catch (PDOException $e) {
         error_log('Resident verification update failed: ' . $e->getMessage());
 
@@ -320,7 +318,6 @@ try {
         'verified' => (int)($countsRow['verified'] ?? 0),
         'rejected' => (int)($countsRow['rejected'] ?? 0)
     ];
-
 } catch (PDOException $e) {
     error_log('Resident statistics failed: ' . $e->getMessage());
     die('Unable to retrieve resident statistics.');
@@ -394,7 +391,6 @@ try {
     }
 
     unset($resident);
-
 } catch (PDOException $e) {
     error_log('Resident records loading failed: ' . $e->getMessage());
     die('Unable to retrieve resident records. Please check the database configuration.');
@@ -413,6 +409,7 @@ unset($_SESSION['verification_flash']);
 
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -421,13 +418,11 @@ unset($_SESSION['verification_flash']);
 
     <link
         href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css"
-        rel="stylesheet"
-    >
+        rel="stylesheet">
 
     <link
         rel="stylesheet"
-        href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.1/font/bootstrap-icons.css"
-    >
+        href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.1/font/bootstrap-icons.css">
 
     <link rel="stylesheet" href="assets/style.css?v=20261114i">
     <link rel="icon" type="image/png" href="assets/log.png">
@@ -490,13 +485,13 @@ unset($_SESSION['verification_flash']);
             display: flex;
             align-items: center;
             gap: 14px;
-            box-shadow: 0 3px 12px rgba(5,34,65,.035);
+            box-shadow: 0 3px 12px rgba(5, 34, 65, .035);
             transition: transform .2s ease, box-shadow .2s ease;
         }
 
         .stat-card:hover {
             transform: translateY(-2px);
-            box-shadow: 0 5px 16px rgba(5,34,65,.07);
+            box-shadow: 0 5px 16px rgba(5, 34, 65, .07);
         }
 
         .stat-icon {
@@ -510,10 +505,25 @@ unset($_SESSION['verification_flash']);
             flex-shrink: 0;
         }
 
-        .stat-icon.navy { background: #eaf0f7; color: var(--navy); }
-        .stat-icon.orange { background: #fff2e7; color: #b96a28; }
-        .stat-icon.green { background: #e9f5ed; color: #287747; }
-        .stat-icon.red { background: #fcebea; color: #b33c32; }
+        .stat-icon.navy {
+            background: #eaf0f7;
+            color: var(--navy);
+        }
+
+        .stat-icon.orange {
+            background: #fff2e7;
+            color: #b96a28;
+        }
+
+        .stat-icon.green {
+            background: #e9f5ed;
+            color: #287747;
+        }
+
+        .stat-icon.red {
+            background: #fcebea;
+            color: #b33c32;
+        }
 
         .stat-label {
             color: var(--muted);
@@ -535,7 +545,7 @@ unset($_SESSION['verification_flash']);
             border-radius: 12px;
             padding: 24px;
             margin-bottom: 22px;
-            box-shadow: 0 3px 12px rgba(5,34,65,.035);
+            box-shadow: 0 3px 12px rgba(5, 34, 65, .035);
         }
 
         .section-heading {
@@ -617,7 +627,7 @@ unset($_SESSION['verification_flash']);
         .filter-area .form-control:focus,
         .filter-area .form-select:focus {
             border-color: var(--blue);
-            box-shadow: 0 0 0 3px rgba(13,79,139,.08);
+            box-shadow: 0 0 0 3px rgba(13, 79, 139, .08);
         }
 
         .filter-button {
@@ -647,7 +657,9 @@ unset($_SESSION['verification_flash']);
             white-space: nowrap;
         }
 
-        .clear-filter:hover { color: var(--navy); }
+        .clear-filter:hover {
+            color: var(--navy);
+        }
 
         .table-responsive {
             border: 1px solid var(--border);
@@ -679,7 +691,9 @@ unset($_SESSION['verification_flash']);
             border-color: #f0f2f5;
         }
 
-        .resident-table tbody tr:hover { background: #f9fbfd; }
+        .resident-table tbody tr:hover {
+            background: #f9fbfd;
+        }
 
         .resident-avatar {
             width: 39px;
@@ -727,15 +741,45 @@ unset($_SESSION['verification_flash']);
             text-transform: capitalize;
         }
 
-        .status-pending { background: #fff2d9; color: #986817; }
-        .status-verified { background: #e8f5ed; color: #287747; }
-        .status-rejected { background: #fcebea; color: #b33c32; }
-        .status-unknown { background: #f0f1f3; color: #687381; }
+        .status-pending {
+            background: #fff2d9;
+            color: #986817;
+        }
 
-        .account-active { background: #e8f5ed; color: #287747; }
-        .account-inactive { background: #f0f1f3; color: #687381; }
-        .account-suspended { background: #fcebea; color: #b33c32; }
-        .account-unknown { background: #f0f1f3; color: #687381; }
+        .status-verified {
+            background: #e8f5ed;
+            color: #287747;
+        }
+
+        .status-rejected {
+            background: #fcebea;
+            color: #b33c32;
+        }
+
+        .status-unknown {
+            background: #f0f1f3;
+            color: #687381;
+        }
+
+        .account-active {
+            background: #e8f5ed;
+            color: #287747;
+        }
+
+        .account-inactive {
+            background: #f0f1f3;
+            color: #687381;
+        }
+
+        .account-suspended {
+            background: #fcebea;
+            color: #b33c32;
+        }
+
+        .account-unknown {
+            background: #f0f1f3;
+            color: #687381;
+        }
 
         .action-buttons {
             display: flex;
@@ -744,7 +788,9 @@ unset($_SESSION['verification_flash']);
             white-space: nowrap;
         }
 
-        .action-buttons form { margin: 0; }
+        .action-buttons form {
+            margin: 0;
+        }
 
         .action-buttons .btn {
             width: 31px;
@@ -775,7 +821,10 @@ unset($_SESSION['verification_flash']);
             border: 1px solid #287747;
         }
 
-        .btn-verify:hover { background: #20643b; color: #fff; }
+        .btn-verify:hover {
+            background: #20643b;
+            color: #fff;
+        }
 
         .btn-reject {
             color: #b33c32;
@@ -819,7 +868,10 @@ unset($_SESSION['verification_flash']);
             font-size: 11px;
         }
 
-        .alert-dismissible { border-radius: 9px; font-size: 13px; }
+        .alert-dismissible {
+            border-radius: 9px;
+            font-size: 13px;
+        }
 
         .detail-label {
             color: #8793a1;
@@ -853,7 +905,9 @@ unset($_SESSION['verification_flash']);
             font-size: 17px;
         }
 
-        .modal-body { padding: 23px; }
+        .modal-body {
+            padding: 23px;
+        }
 
         .valid-id-box {
             background: #f6f8fb;
@@ -912,677 +966,712 @@ unset($_SESSION['verification_flash']);
         }
 
         @media(max-width: 1100px) {
-            .stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-            .filter-area { grid-template-columns: 1fr 1fr; }
+            .stats-grid {
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+            }
+
+            .filter-area {
+                grid-template-columns: 1fr 1fr;
+            }
         }
 
         @media(max-width: 992px) {
-            .main-content { margin-left: 0; padding: 18px; }
+            .main-content {
+                margin-left: 0;
+                padding: 18px;
+            }
         }
 
         @media(max-width: 650px) {
-            .verification-header { align-items: flex-start; }
-            .dashboard-title { font-size: 21px; }
-            .stats-grid { grid-template-columns: 1fr 1fr; gap: 10px; }
-            .stat-card { padding: 13px; gap: 9px; }
-            .stat-icon { width: 36px; height: 36px; font-size: 16px; }
-            .stat-value { font-size: 20px; }
-            .stat-label { font-size: 10px; }
-            .dash-card { padding: 17px; }
-            .card-description { margin-left: 0; margin-top: 9px; }
-            .history-header { align-items: flex-start; flex-direction: column; }
-            .filter-area { grid-template-columns: 1fr; }
-            .filter-button { min-height: 42px; }
-            .resident-table { min-width: 980px; }
+            .verification-header {
+                align-items: flex-start;
+            }
+
+            .dashboard-title {
+                font-size: 21px;
+            }
+
+            .stats-grid {
+                grid-template-columns: 1fr 1fr;
+                gap: 10px;
+            }
+
+            .stat-card {
+                padding: 13px;
+                gap: 9px;
+            }
+
+            .stat-icon {
+                width: 36px;
+                height: 36px;
+                font-size: 16px;
+            }
+
+            .stat-value {
+                font-size: 20px;
+            }
+
+            .stat-label {
+                font-size: 10px;
+            }
+
+            .dash-card {
+                padding: 17px;
+            }
+
+            .card-description {
+                margin-left: 0;
+                margin-top: 9px;
+            }
+
+            .history-header {
+                align-items: flex-start;
+                flex-direction: column;
+            }
+
+            .filter-area {
+                grid-template-columns: 1fr;
+            }
+
+            .filter-button {
+                min-height: 42px;
+            }
+
+            .resident-table {
+                min-width: 980px;
+            }
         }
     </style>
 </head>
 
 <body>
 
-<?php include __DIR__ . '/sidebar.php'; ?>
+    <?php include __DIR__ . '/sidebar.php'; ?>
 
-<main class="main-content">
-    <div class="dashboard-wrapper">
+    <main class="main-content">
+        <div class="dashboard-wrapper">
 
-        <!-- PAGE HEADER -->
-        <div class="verification-header">
-            <div>
-                <h2 class="dashboard-title admin-page-title">USER VERIFICATION</h2>
-                <p class="page-description">
-                    Review resident registration details and verify residency applications.
-                </p>
-            </div>
-
-            <div class="header-icon">
-                <i class="bi bi-person-check-fill"></i>
-            </div>
-        </div>
-
-        <!-- FLASH MESSAGE -->
-        <?php if ($flash): ?>
-            <div
-                class="alert alert-<?= e($flash['type']); ?> alert-dismissible fade show"
-                role="alert"
-            >
-                <i class="bi bi-<?=
-                    $flash['type'] === 'success'
-                        ? 'check-circle-fill'
-                        : 'exclamation-circle-fill';
-                ?> me-2"></i>
-
-                <?= e($flash['message']); ?>
-
-                <button
-                    type="button"
-                    class="btn-close"
-                    data-bs-dismiss="alert"
-                    aria-label="Close"
-                ></button>
-            </div>
-        <?php endif; ?>
-
-        <!-- STATISTICS -->
-        <div class="stats-grid">
-
-            <div class="stat-card">
-                <div class="stat-icon navy">
-                    <i class="bi bi-people-fill"></i>
-                </div>
+            <!-- PAGE HEADER -->
+            <div class="verification-header">
                 <div>
-                    <div class="stat-label">Total Residents</div>
-                    <div class="stat-value"><?= (int)$counts['total']; ?></div>
-                </div>
-            </div>
-
-            <div class="stat-card">
-                <div class="stat-icon orange">
-                    <i class="bi bi-hourglass-split"></i>
-                </div>
-                <div>
-                    <div class="stat-label">Pending Review</div>
-                    <div class="stat-value"><?= (int)$counts['pending']; ?></div>
-                </div>
-            </div>
-
-            <div class="stat-card">
-                <div class="stat-icon green">
-                    <i class="bi bi-patch-check-fill"></i>
-                </div>
-                <div>
-                    <div class="stat-label">Verified</div>
-                    <div class="stat-value"><?= (int)$counts['verified']; ?></div>
-                </div>
-            </div>
-
-            <div class="stat-card">
-                <div class="stat-icon red">
-                    <i class="bi bi-x-circle-fill"></i>
-                </div>
-                <div>
-                    <div class="stat-label">Rejected</div>
-                    <div class="stat-value"><?= (int)$counts['rejected']; ?></div>
-                </div>
-            </div>
-
-        </div>
-
-        <!-- RESIDENT TABLE -->
-        <div class="dash-card">
-
-            <div class="history-header">
-                <div>
-                    <div class="section-heading">
-                        <div class="section-icon">
-                            <i class="bi bi-person-lines-fill"></i>
-                        </div>
-
-                        <h3 class="card-title">Registered Residents</h3>
-                    </div>
-
-                    <p class="card-description">
-                        Review resident information, uploaded valid IDs, and verification status.
+                    <h2 class="dashboard-title admin-page-title">USER VERIFICATION</h2>
+                    <p class="page-description">
+                        Review resident registration details and verify residency applications.
                     </p>
                 </div>
 
-                <span class="history-count">
-                    <i class="bi bi-people me-1"></i>
-                    <?= count($residents); ?> matching residents
-                </span>
+                <div class="header-icon">
+                    <i class="bi bi-person-check-fill"></i>
+                </div>
             </div>
 
-            <!-- SEARCH AND FILTER -->
-            <form
-                method="GET"
-                action="user-verification.php"
-                class="filter-area"
-            >
-                <input
-                    type="search"
-                    name="search"
-                    class="form-control"
-                    placeholder="Search name, email, barangay, or address..."
-                    value="<?= e($search); ?>"
-                >
+            <!-- FLASH MESSAGE -->
+            <?php if ($flash): ?>
+                <div
+                    class="alert alert-<?= e($flash['type']); ?> alert-dismissible fade show"
+                    role="alert">
+                    <i class="bi bi-<?=
+                                    $flash['type'] === 'success'
+                                        ? 'check-circle-fill'
+                                        : 'exclamation-circle-fill';
+                                    ?> me-2"></i>
 
-                <select name="status" class="form-select">
-                    <option value="all" <?= $filter === 'all' ? 'selected' : ''; ?>>
-                        All Statuses
-                    </option>
+                    <?= e($flash['message']); ?>
 
-                    <option value="pending" <?= $filter === 'pending' ? 'selected' : ''; ?>>
-                        Pending
-                    </option>
+                    <button
+                        type="button"
+                        class="btn-close"
+                        data-bs-dismiss="alert"
+                        aria-label="Close"></button>
+                </div>
+            <?php endif; ?>
 
-                    <option value="verified" <?= $filter === 'verified' ? 'selected' : ''; ?>>
-                        Verified
-                    </option>
+            <!-- STATISTICS -->
+            <div class="stats-grid">
 
-                    <option value="rejected" <?= $filter === 'rejected' ? 'selected' : ''; ?>>
-                        Rejected
-                    </option>
-                </select>
+                <div class="stat-card">
+                    <div class="stat-icon navy">
+                        <i class="bi bi-people-fill"></i>
+                    </div>
+                    <div>
+                        <div class="stat-label">Total Residents</div>
+                        <div class="stat-value"><?= (int)$counts['total']; ?></div>
+                    </div>
+                </div>
 
-                <button type="submit" class="filter-button">
-                    <i class="bi bi-search me-1"></i>Filter
-                </button>
+                <div class="stat-card">
+                    <div class="stat-icon orange">
+                        <i class="bi bi-hourglass-split"></i>
+                    </div>
+                    <div>
+                        <div class="stat-label">Pending Review</div>
+                        <div class="stat-value"><?= (int)$counts['pending']; ?></div>
+                    </div>
+                </div>
 
-                <?php if ($search !== '' || $filter !== 'all'): ?>
-                    <a href="user-verification.php" class="clear-filter">
-                        <i class="bi bi-x-circle me-1"></i>Clear filters
-                    </a>
-                <?php endif; ?>
-            </form>
+                <div class="stat-card">
+                    <div class="stat-icon green">
+                        <i class="bi bi-patch-check-fill"></i>
+                    </div>
+                    <div>
+                        <div class="stat-label">Verified</div>
+                        <div class="stat-value"><?= (int)$counts['verified']; ?></div>
+                    </div>
+                </div>
 
-            <!-- TABLE -->
-            <div class="table-responsive">
-                <table class="table table-hover resident-table">
+                <div class="stat-card">
+                    <div class="stat-icon red">
+                        <i class="bi bi-x-circle-fill"></i>
+                    </div>
+                    <div>
+                        <div class="stat-label">Rejected</div>
+                        <div class="stat-value"><?= (int)$counts['rejected']; ?></div>
+                    </div>
+                </div>
 
-                    <thead>
-                        <tr>
-                            <th>Resident</th>
-                            <th>Contact</th>
-                            <th>Barangay</th>
-                            <th>Registration Date</th>
-                            <th>Verification</th>
-                            <th>Account</th>
-                            <th>Actions</th>
-                        </tr>
-                    </thead>
+            </div>
 
-                    <tbody>
+            <!-- RESIDENT TABLE -->
+            <div class="dash-card">
 
-                    <?php if (!empty($residents)): ?>
+                <div class="history-header">
+                    <div>
+                        <div class="section-heading">
+                            <div class="section-icon">
+                                <i class="bi bi-person-lines-fill"></i>
+                            </div>
 
-                        <?php foreach ($residents as $resident): ?>
+                            <h3 class="card-title">Registered Residents</h3>
+                        </div>
 
-                            <?php
-                                $name = $resident['fullname'] ?? 'Unknown Resident';
+                        <p class="card-description">
+                            Review resident information, uploaded valid IDs, and verification status.
+                        </p>
+                    </div>
 
-                                $initial = function_exists('mb_substr')
-                                    ? mb_strtoupper(
-                                        mb_substr($name, 0, 1, 'UTF-8'),
-                                        'UTF-8'
-                                    )
-                                    : strtoupper(substr($name, 0, 1));
+                    <span class="history-count">
+                        <i class="bi bi-people me-1"></i>
+                        <?= count($residents); ?> matching residents
+                    </span>
+                </div>
 
-                                $verification = $resident['verification_status'] ?? 'pending';
-                                $accountStatus = $resident['status'] ?? 'unknown';
+                <!-- SEARCH AND FILTER -->
+                <form
+                    method="GET"
+                    action="user-verification.php"
+                    class="filter-area">
+                    <input
+                        type="search"
+                        name="search"
+                        class="form-control"
+                        placeholder="Search name, email, barangay, or address..."
+                        value="<?= e($search); ?>">
 
-                                $createdTimestamp = !empty($resident['created_at'])
-                                    ? strtotime($resident['created_at'])
-                                    : false;
+                    <select name="status" class="form-select">
+                        <option value="all" <?= $filter === 'all' ? 'selected' : ''; ?>>
+                            All Statuses
+                        </option>
 
-                                $residentJson = json_encode(
-                                    $resident,
-                                    JSON_HEX_APOS |
-                                    JSON_HEX_QUOT |
-                                    JSON_HEX_TAG |
-                                    JSON_HEX_AMP
-                                );
-                            ?>
+                        <option value="pending" <?= $filter === 'pending' ? 'selected' : ''; ?>>
+                            Pending
+                        </option>
 
+                        <option value="verified" <?= $filter === 'verified' ? 'selected' : ''; ?>>
+                            Verified
+                        </option>
+
+                        <option value="rejected" <?= $filter === 'rejected' ? 'selected' : ''; ?>>
+                            Rejected
+                        </option>
+                    </select>
+
+                    <button type="submit" class="filter-button">
+                        <i class="bi bi-search me-1"></i>Filter
+                    </button>
+
+                    <?php if ($search !== '' || $filter !== 'all'): ?>
+                        <a href="user-verification.php" class="clear-filter">
+                            <i class="bi bi-x-circle me-1"></i>Clear filters
+                        </a>
+                    <?php endif; ?>
+                </form>
+
+                <!-- TABLE -->
+                <div class="table-responsive">
+                    <table class="table table-hover resident-table">
+
+                        <thead>
                             <tr>
+                                <th>Resident</th>
+                                <th>Contact</th>
+                                <th>Barangay</th>
+                                <th>Registration Date</th>
+                                <th>Verification</th>
+                                <th>Account</th>
+                                <th>Actions</th>
+                            </tr>
+                        </thead>
 
-                                <!-- RESIDENT -->
-                                <td>
-                                    <div class="d-flex align-items-center gap-2">
+                        <tbody>
 
-                                        <span class="resident-avatar">
-                                            <?= e($initial); ?>
-                                        </span>
+                            <?php if (!empty($residents)): ?>
 
-                                        <div>
-                                            <div class="resident-name">
-                                                <?= e($name); ?>
+                                <?php foreach ($residents as $resident): ?>
+
+                                    <?php
+                                    $name = $resident['fullname'] ?? 'Unknown Resident';
+
+                                    $initial = function_exists('mb_substr')
+                                        ? mb_strtoupper(
+                                            mb_substr($name, 0, 1, 'UTF-8'),
+                                            'UTF-8'
+                                        )
+                                        : strtoupper(substr($name, 0, 1));
+
+                                    $verification = $resident['verification_status'] ?? 'pending';
+                                    $accountStatus = $resident['status'] ?? 'unknown';
+
+                                    $createdTimestamp = !empty($resident['created_at'])
+                                        ? strtotime($resident['created_at'])
+                                        : false;
+
+                                    $residentJson = json_encode(
+                                        $resident,
+                                        JSON_HEX_APOS |
+                                            JSON_HEX_QUOT |
+                                            JSON_HEX_TAG |
+                                            JSON_HEX_AMP
+                                    );
+                                    ?>
+
+                                    <tr>
+
+                                        <!-- RESIDENT -->
+                                        <td>
+                                            <div class="d-flex align-items-center gap-2">
+
+                                                <span class="resident-avatar">
+                                                    <?= e($initial); ?>
+                                                </span>
+
+                                                <div>
+                                                    <div class="resident-name">
+                                                        <?= e($name); ?>
+                                                    </div>
+
+                                                    <div class="resident-email">
+                                                        <?= e($resident['email'] ?? ''); ?>
+                                                    </div>
+                                                </div>
+
                                             </div>
+                                        </td>
 
-                                            <div class="resident-email">
-                                                <?= e($resident['email'] ?? ''); ?>
+                                        <!-- CONTACT -->
+                                        <td>
+                                            <?= e($resident['contact_number'] ?? 'N/A'); ?>
+                                        </td>
+
+                                        <!-- BARANGAY -->
+                                        <td>
+                                            <i class="bi bi-geo-alt me-1"></i>
+                                            <?= e($resident['barangay'] ?? 'N/A'); ?>
+                                        </td>
+
+                                        <!-- REGISTRATION DATE -->
+                                        <td class="resident-date">
+                                            <?= $createdTimestamp
+                                                ? e(date('M d, Y', $createdTimestamp))
+                                                : 'N/A';
+                                            ?>
+                                        </td>
+
+                                        <!-- VERIFICATION STATUS -->
+                                        <td>
+                                            <span class="status-badge <?= e(statusClass($verification)); ?>">
+
+                                                <?php if ($verification === 'verified'): ?>
+                                                    <i class="bi bi-check-circle-fill"></i>
+
+                                                <?php elseif ($verification === 'rejected'): ?>
+                                                    <i class="bi bi-x-circle-fill"></i>
+
+                                                <?php else: ?>
+                                                    <i class="bi bi-clock-fill"></i>
+                                                <?php endif; ?>
+
+                                                <?= e(ucfirst($verification)); ?>
+
+                                            </span>
+                                        </td>
+
+                                        <!-- ACCOUNT STATUS -->
+                                        <td>
+                                            <span class="account-badge <?= e(accountStatusClass($accountStatus)); ?>">
+                                                <?= e(ucfirst($accountStatus)); ?>
+                                            </span>
+                                        </td>
+
+                                        <!-- ACTIONS -->
+                                        <td>
+                                            <div class="action-buttons">
+
+                                                <!-- VIEW -->
+                                                <button
+                                                    type="button"
+                                                    class="btn btn-view"
+                                                    data-bs-toggle="modal"
+                                                    data-bs-target="#residentModal"
+                                                    data-resident="<?= e($residentJson ?: '{}'); ?>"
+                                                    title="View resident details"
+                                                    aria-label="View resident details">
+                                                    <i class="bi bi-eye"></i>
+                                                </button>
+
+                                                <?php if ($verification === 'pending'): ?>
+
+                                                    <!-- VERIFY -->
+                                                    <form
+                                                        method="POST"
+                                                        action="user-verification.php"
+                                                        onsubmit="return confirm('Verify this resident?');">
+                                                        <input
+                                                            type="hidden"
+                                                            name="csrf_token"
+                                                            value="<?= e($_SESSION['csrf_token']); ?>">
+
+                                                        <input
+                                                            type="hidden"
+                                                            name="resident_id"
+                                                            value="<?= e($resident['id']); ?>">
+
+                                                        <input
+                                                            type="hidden"
+                                                            name="action"
+                                                            value="verify">
+
+                                                        <button
+                                                            type="submit"
+                                                            class="btn btn-verify"
+                                                            title="Verify resident"
+                                                            aria-label="Verify resident">
+                                                            <i class="bi bi-check-lg"></i>
+                                                        </button>
+                                                    </form>
+
+                                                    <!-- REJECT -->
+                                                    <form
+                                                        method="POST"
+                                                        action="user-verification.php"
+                                                        onsubmit="return confirm('Reject this residency application?');">
+                                                        <input
+                                                            type="hidden"
+                                                            name="csrf_token"
+                                                            value="<?= e($_SESSION['csrf_token']); ?>">
+
+                                                        <input
+                                                            type="hidden"
+                                                            name="resident_id"
+                                                            value="<?= e($resident['id']); ?>">
+
+                                                        <input
+                                                            type="hidden"
+                                                            name="action"
+                                                            value="reject">
+
+                                                        <button
+                                                            type="submit"
+                                                            class="btn btn-reject"
+                                                            title="Reject application"
+                                                            aria-label="Reject application">
+                                                            <i class="bi bi-x-lg"></i>
+                                                        </button>
+                                                    </form>
+
+                                                <?php endif; ?>
+
                                             </div>
+                                        </td>
+
+                                    </tr>
+
+                                <?php endforeach; ?>
+
+                            <?php else: ?>
+
+                                <tr>
+                                    <td colspan="7" class="empty-state">
+
+                                        <div class="empty-icon">
+                                            <i class="bi bi-people"></i>
                                         </div>
 
-                                    </div>
-                                </td>
+                                        <strong>
+                                            <?= ($search !== '' || $filter !== 'all')
+                                                ? 'No matching residents found.'
+                                                : 'No resident records available yet.';
+                                            ?>
+                                        </strong>
 
-                                <!-- CONTACT -->
-                                <td>
-                                    <?= e($resident['contact_number'] ?? 'N/A'); ?>
-                                </td>
+                                        <span>
+                                            <?= ($search !== '' || $filter !== 'all')
+                                                ? 'Try changing your search term or status filter.'
+                                                : 'Resident registrations will appear here.';
+                                            ?>
+                                        </span>
 
-                                <!-- BARANGAY -->
-                                <td>
-                                    <i class="bi bi-geo-alt me-1"></i>
-                                    <?= e($resident['barangay'] ?? 'N/A'); ?>
-                                </td>
+                                    </td>
+                                </tr>
 
-                                <!-- REGISTRATION DATE -->
-                                <td class="resident-date">
-                                    <?= $createdTimestamp
-                                        ? e(date('M d, Y', $createdTimestamp))
-                                        : 'N/A';
-                                    ?>
-                                </td>
+                            <?php endif; ?>
 
-                                <!-- VERIFICATION STATUS -->
-                                <td>
-                                    <span class="status-badge <?= e(statusClass($verification)); ?>">
-
-                                        <?php if ($verification === 'verified'): ?>
-                                            <i class="bi bi-check-circle-fill"></i>
-
-                                        <?php elseif ($verification === 'rejected'): ?>
-                                            <i class="bi bi-x-circle-fill"></i>
-
-                                        <?php else: ?>
-                                            <i class="bi bi-clock-fill"></i>
-                                        <?php endif; ?>
-
-                                        <?= e(ucfirst($verification)); ?>
-
-                                    </span>
-                                </td>
-
-                                <!-- ACCOUNT STATUS -->
-                                <td>
-                                    <span class="account-badge <?= e(accountStatusClass($accountStatus)); ?>">
-                                        <?= e(ucfirst($accountStatus)); ?>
-                                    </span>
-                                </td>
-
-                                <!-- ACTIONS -->
-                                <td>
-                                    <div class="action-buttons">
-
-                                        <!-- VIEW -->
-                                        <button
-                                            type="button"
-                                            class="btn btn-view"
-                                            data-bs-toggle="modal"
-                                            data-bs-target="#residentModal"
-                                            data-resident="<?= e($residentJson ?: '{}'); ?>"
-                                            title="View resident details"
-                                            aria-label="View resident details"
-                                        >
-                                            <i class="bi bi-eye"></i>
-                                        </button>
-
-                                        <?php if ($verification === 'pending'): ?>
-
-                                            <!-- VERIFY -->
-                                            <form
-                                                method="POST"
-                                                action="user-verification.php"
-                                                onsubmit="return confirm('Verify this resident?');"
-                                            >
-                                                <input
-                                                    type="hidden"
-                                                    name="csrf_token"
-                                                    value="<?= e($_SESSION['csrf_token']); ?>"
-                                                >
-
-                                                <input
-                                                    type="hidden"
-                                                    name="resident_id"
-                                                    value="<?= e($resident['id']); ?>"
-                                                >
-
-                                                <input
-                                                    type="hidden"
-                                                    name="action"
-                                                    value="verify"
-                                                >
-
-                                                <button
-                                                    type="submit"
-                                                    class="btn btn-verify"
-                                                    title="Verify resident"
-                                                    aria-label="Verify resident"
-                                                >
-                                                    <i class="bi bi-check-lg"></i>
-                                                </button>
-                                            </form>
-
-                                            <!-- REJECT -->
-                                            <form
-                                                method="POST"
-                                                action="user-verification.php"
-                                                onsubmit="return confirm('Reject this residency application?');"
-                                            >
-                                                <input
-                                                    type="hidden"
-                                                    name="csrf_token"
-                                                    value="<?= e($_SESSION['csrf_token']); ?>"
-                                                >
-
-                                                <input
-                                                    type="hidden"
-                                                    name="resident_id"
-                                                    value="<?= e($resident['id']); ?>"
-                                                >
-
-                                                <input
-                                                    type="hidden"
-                                                    name="action"
-                                                    value="reject"
-                                                >
-
-                                                <button
-                                                    type="submit"
-                                                    class="btn btn-reject"
-                                                    title="Reject application"
-                                                    aria-label="Reject application"
-                                                >
-                                                    <i class="bi bi-x-lg"></i>
-                                                </button>
-                                            </form>
-
-                                        <?php endif; ?>
-
-                                    </div>
-                                </td>
-
-                            </tr>
-
-                        <?php endforeach; ?>
-
-                    <?php else: ?>
-
-                        <tr>
-                            <td colspan="7" class="empty-state">
-
-                                <div class="empty-icon">
-                                    <i class="bi bi-people"></i>
-                                </div>
-
-                                <strong>
-                                    <?= ($search !== '' || $filter !== 'all')
-                                        ? 'No matching residents found.'
-                                        : 'No resident records available yet.';
-                                    ?>
-                                </strong>
-
-                                <span>
-                                    <?= ($search !== '' || $filter !== 'all')
-                                        ? 'Try changing your search term or status filter.'
-                                        : 'Resident registrations will appear here.';
-                                    ?>
-                                </span>
-
-                            </td>
-                        </tr>
-
-                    <?php endif; ?>
-
-                    </tbody>
-                </table>
-            </div>
-
-            <div class="text-secondary small mt-3">
-                Showing <?= count($residents); ?> resident record(s).
-            </div>
-
-        </div>
-    </div>
-</main>
-
-<!-- RESIDENT DETAILS MODAL -->
-<div
-    class="modal fade"
-    id="residentModal"
-    tabindex="-1"
-    aria-labelledby="residentModalTitle"
-    aria-hidden="true"
->
-    <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
-
-        <div class="modal-content shadow">
-
-            <div class="modal-header">
-
-                <div>
-                    <h5 class="modal-title fw-bold" id="residentModalTitle">
-                        Resident Information
-                    </h5>
-
-                    <small class="text-secondary">
-                        Registration details and residency information
-                    </small>
+                        </tbody>
+                    </table>
                 </div>
 
-                <button
-                    type="button"
-                    class="btn-close"
-                    data-bs-dismiss="modal"
-                    aria-label="Close"
-                ></button>
+                <div class="text-secondary small mt-3">
+                    Showing <?= count($residents); ?> resident record(s).
+                </div>
 
             </div>
+        </div>
+    </main>
 
-            <div class="modal-body">
+    <!-- RESIDENT DETAILS MODAL -->
+    <div
+        class="modal fade"
+        id="residentModal"
+        tabindex="-1"
+        aria-labelledby="residentModalTitle"
+        aria-hidden="true">
+        <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
 
-                <div class="row">
+            <div class="modal-content shadow">
 
-                    <div class="col-md-6">
+                <div class="modal-header">
 
-                        <div class="detail-label">Full Name</div>
-                        <div class="detail-value" id="modalName">N/A</div>
+                    <div>
+                        <h5 class="modal-title fw-bold" id="residentModalTitle">
+                            Resident Information
+                        </h5>
 
-                        <div class="detail-label">Email Address</div>
-                        <div class="detail-value" id="modalEmail">N/A</div>
+                        <small class="text-secondary">
+                            Registration details and residency information
+                        </small>
+                    </div>
 
-                        <div class="detail-label">Contact Number</div>
-                        <div class="detail-value" id="modalContact">N/A</div>
+                    <button
+                        type="button"
+                        class="btn-close"
+                        data-bs-dismiss="modal"
+                        aria-label="Close"></button>
 
-                        <div class="detail-label">Birthdate</div>
-                        <div class="detail-value" id="modalBirthdate">N/A</div>
+                </div>
+
+                <div class="modal-body">
+
+                    <div class="row">
+
+                        <div class="col-md-6">
+
+                            <div class="detail-label">Full Name</div>
+                            <div class="detail-value" id="modalName">N/A</div>
+
+                            <div class="detail-label">Email Address</div>
+                            <div class="detail-value" id="modalEmail">N/A</div>
+
+                            <div class="detail-label">Contact Number</div>
+                            <div class="detail-value" id="modalContact">N/A</div>
+
+                            <div class="detail-label">Birthdate</div>
+                            <div class="detail-value" id="modalBirthdate">N/A</div>
+
+                        </div>
+
+                        <div class="col-md-6">
+
+                            <div class="detail-label">Barangay</div>
+                            <div class="detail-value" id="modalBarangay">N/A</div>
+
+                            <div class="detail-label">Complete Address</div>
+                            <div class="detail-value" id="modalAddress">N/A</div>
+
+                            <div class="detail-label">Verification Status</div>
+                            <div class="detail-value" id="modalVerification">N/A</div>
+
+                            <div class="detail-label">Account Status</div>
+                            <div class="detail-value" id="modalStatus">N/A</div>
+
+                        </div>
 
                     </div>
 
-                    <div class="col-md-6">
+                    <hr>
 
-                        <div class="detail-label">Barangay</div>
-                        <div class="detail-value" id="modalBarangay">N/A</div>
+                    <h6 class="fw-bold mb-3" style="color: var(--navy);">
+                        <i class="bi bi-card-image me-1"></i>
+                        Uploaded Valid ID
+                    </h6>
 
-                        <div class="detail-label">Complete Address</div>
-                        <div class="detail-value" id="modalAddress">N/A</div>
-
-                        <div class="detail-label">Verification Status</div>
-                        <div class="detail-value" id="modalVerification">N/A</div>
-
-                        <div class="detail-label">Account Status</div>
-                        <div class="detail-value" id="modalStatus">N/A</div>
-
+                    <div id="validIdContainer" class="valid-id-box">
+                        No valid ID uploaded.
                     </div>
 
                 </div>
 
-                <hr>
+                <div class="modal-footer">
 
-                <h6 class="fw-bold mb-3" style="color: var(--navy);">
-                    <i class="bi bi-card-image me-1"></i>
-                    Uploaded Valid ID
-                </h6>
+                    <button
+                        type="button"
+                        class="btn btn-secondary btn-sm px-3"
+                        data-bs-dismiss="modal">
+                        Close
+                    </button>
 
-                <div id="validIdContainer" class="valid-id-box">
-                    No valid ID uploaded.
                 </div>
 
             </div>
-
-            <div class="modal-footer">
-
-                <button
-                    type="button"
-                    class="btn btn-secondary btn-sm px-3"
-                    data-bs-dismiss="modal"
-                >
-                    Close
-                </button>
-
-            </div>
-
         </div>
     </div>
-</div>
 
-<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
 
-<script>
-const residentModal = document.getElementById('residentModal');
+    <script>
+        const residentModal = document.getElementById('residentModal');
 
-residentModal.addEventListener('show.bs.modal', function (event) {
+        residentModal.addEventListener('show.bs.modal', function(event) {
 
-    const trigger = event.relatedTarget;
-    let resident = {};
+            const trigger = event.relatedTarget;
+            let resident = {};
 
-    try {
-        resident = JSON.parse(
-            trigger.getAttribute('data-resident') || '{}'
-        );
-    } catch (error) {
-        console.error('Unable to read resident information.', error);
-    }
+            try {
+                resident = JSON.parse(
+                    trigger.getAttribute('data-resident') || '{}'
+                );
+            } catch (error) {
+                console.error('Unable to read resident information.', error);
+            }
 
-    /*
-    |--------------------------------------------------------------------------
-    | RESIDENT DETAILS
-    |--------------------------------------------------------------------------
-    */
+            /*
+            |--------------------------------------------------------------------------
+            | RESIDENT DETAILS
+            |--------------------------------------------------------------------------
+            */
 
-    const setText = (id, value) => {
-        document.getElementById(id).textContent = value || 'N/A';
-    };
+            const setText = (id, value) => {
+                document.getElementById(id).textContent = value || 'N/A';
+            };
 
-    setText('modalName', resident.fullname);
-    setText('modalEmail', resident.email);
-    setText('modalContact', resident.contact_number);
-    setText('modalBirthdate', resident.birthdate);
-    setText('modalBarangay', resident.barangay);
-    setText('modalAddress', resident.address);
-    setText('modalVerification', resident.verification_status);
-    setText('modalStatus', resident.status);
+            setText('modalName', resident.fullname);
+            setText('modalEmail', resident.email);
+            setText('modalContact', resident.contact_number);
+            setText('modalBirthdate', resident.birthdate);
+            setText('modalBarangay', resident.barangay);
+            setText('modalAddress', resident.address);
+            setText('modalVerification', resident.verification_status);
+            setText('modalStatus', resident.status);
 
-    /*
-    |--------------------------------------------------------------------------
-    | VALID ID PREVIEW
-    |--------------------------------------------------------------------------
-    */
+            /*
+            |--------------------------------------------------------------------------
+            | VALID ID PREVIEW
+            |--------------------------------------------------------------------------
+            */
 
-    const container = document.getElementById('validIdContainer');
+            const container = document.getElementById('validIdContainer');
 
-    container.replaceChildren();
+            container.replaceChildren();
 
-    if (!resident.valid_id) {
-        container.textContent = 'No valid ID uploaded by this resident.';
-        return;
-    }
+            if (!resident.valid_id) {
+                container.textContent = 'No valid ID uploaded by this resident.';
+                return;
+            }
 
-    if (!resident.valid_id_url) {
-        container.textContent =
-            'The ID file exists, but its preview could not be generated. Please check the Supabase Storage server configuration.';
-        return;
-    }
+            if (!resident.valid_id_url) {
+                container.textContent =
+                    'The ID file exists, but its preview could not be generated. Please check the Supabase Storage server configuration.';
+                return;
+            }
 
-    // Stored Storage object path.
-    const reference = document.createElement('p');
+            // Stored Storage object path.
+            const reference = document.createElement('p');
 
-    reference.className = 'mb-2 fw-semibold';
-    reference.style.fontSize = '11px';
-    reference.textContent = 'Uploaded ID reference: ' + resident.valid_id;
+            reference.className = 'mb-2 fw-semibold';
+            reference.style.fontSize = '11px';
+            reference.textContent = 'Uploaded ID reference: ' + resident.valid_id;
 
-    container.appendChild(reference);
+            container.appendChild(reference);
 
-    // Preview wrapper.
-    const previewWrapper = document.createElement('div');
+            // Preview wrapper.
+            const previewWrapper = document.createElement('div');
 
-    previewWrapper.className = 'valid-id-preview-wrapper';
+            previewWrapper.className = 'valid-id-preview-wrapper';
 
-    // ID image.
-    const image = document.createElement('img');
+            // ID image.
+            const image = document.createElement('img');
 
-    image.className = 'valid-id-preview';
-    image.src = resident.valid_id_url;
-    image.alt = 'Resident Valid ID';
-    image.loading = 'lazy';
+            image.className = 'valid-id-preview';
+            image.src = resident.valid_id_url;
+            image.alt = 'Resident Valid ID';
+            image.loading = 'lazy';
 
-    image.onerror = function () {
+            image.onerror = function() {
 
-        image.remove();
+                image.remove();
 
-        const errorMessage = document.createElement('p');
+                const errorMessage = document.createElement('p');
 
-        errorMessage.className = 'valid-id-error';
+                errorMessage.className = 'valid-id-error';
 
-        errorMessage.textContent =
-            'Unable to display the uploaded ID. The file may be unavailable or the signed link may have expired.';
+                errorMessage.textContent =
+                    'Unable to display the uploaded ID. The file may be unavailable or the signed link may have expired.';
 
-        previewWrapper.appendChild(errorMessage);
-    };
+                previewWrapper.appendChild(errorMessage);
+            };
 
-    previewWrapper.appendChild(image);
+            previewWrapper.appendChild(image);
 
-    // Open full-size image.
-    const actions = document.createElement('div');
+            // Open full-size image.
+            const actions = document.createElement('div');
 
-    actions.className = 'valid-id-actions';
+            actions.className = 'valid-id-actions';
 
-    const openLink = document.createElement('a');
+            const openLink = document.createElement('a');
 
-    openLink.className = 'valid-id-open';
-    openLink.href = resident.valid_id_url;
-    openLink.target = '_blank';
-    openLink.rel = 'noopener noreferrer';
+            openLink.className = 'valid-id-open';
+            openLink.href = resident.valid_id_url;
+            openLink.target = '_blank';
+            openLink.rel = 'noopener noreferrer';
 
-    const linkIcon = document.createElement('i');
+            const linkIcon = document.createElement('i');
 
-    linkIcon.className = 'bi bi-box-arrow-up-right';
+            linkIcon.className = 'bi bi-box-arrow-up-right';
 
-    openLink.appendChild(linkIcon);
+            openLink.appendChild(linkIcon);
 
-    openLink.appendChild(
-        document.createTextNode(' Open Full Image')
-    );
+            openLink.appendChild(
+                document.createTextNode(' Open Full Image')
+            );
 
-    actions.appendChild(openLink);
-    previewWrapper.appendChild(actions);
+            actions.appendChild(openLink);
+            previewWrapper.appendChild(actions);
 
-    container.appendChild(previewWrapper);
-});
+            container.appendChild(previewWrapper);
+        });
 
-/*
-|--------------------------------------------------------------------------
-| CLEAR MODAL CONTENT WHEN CLOSED
-|--------------------------------------------------------------------------
-*/
+        /*
+        |--------------------------------------------------------------------------
+        | CLEAR MODAL CONTENT WHEN CLOSED
+        |--------------------------------------------------------------------------
+        */
 
-residentModal.addEventListener('hidden.bs.modal', function () {
-    const container = document.getElementById('validIdContainer');
+        residentModal.addEventListener('hidden.bs.modal', function() {
+            const container = document.getElementById('validIdContainer');
 
-    container.replaceChildren();
-    container.textContent = 'No valid ID uploaded.';
-});
-</script>
+            container.replaceChildren();
+            container.textContent = 'No valid ID uploaded.';
+        });
+    </script>
 
 </body>
+
 </html>
