@@ -1,7 +1,8 @@
+
 <?php
 session_start();
 
-include '../config/db.php';
+require_once '../config/db.php';
 
 /*
 |--------------------------------------------------------------------------
@@ -42,7 +43,7 @@ $extremityOptions = [
 
 /*
 |--------------------------------------------------------------------------
-| HELPER: REDIRECT WITH ERROR
+| HELPER FUNCTIONS
 |--------------------------------------------------------------------------
 */
 
@@ -50,6 +51,28 @@ function recordsRedirect(string $query): void
 {
     header('Location: records.php?' . $query);
     exit;
+}
+
+function h($value): string
+{
+    return htmlspecialchars(
+        (string) ($value ?? ''),
+        ENT_QUOTES,
+        'UTF-8'
+    );
+}
+
+function displayDate($value): string
+{
+    if (empty($value)) {
+        return 'N/A';
+    }
+
+    $timestamp = strtotime((string) $value);
+
+    return $timestamp === false
+        ? 'N/A'
+        : date('M d, Y h:i A', $timestamp);
 }
 
 /*
@@ -71,6 +94,7 @@ if (
 
     if (
         $incidentId === ''
+        || !ctype_digit($incidentId)
         || !in_array($priorityLevel, $escalationPriorityOptions, true)
     ) {
         recordsRedirect('error=invalid_escalation');
@@ -87,11 +111,12 @@ if (
     try {
         $pdo->beginTransaction();
 
+        // Correct primary key: incident_id
         $check = $pdo->prepare(
-            'SELECT id
-            FROM public.incidents
-            WHERE id::text = ?
-     FOR UPDATE'
+            'SELECT incident_id
+             FROM public.incidents
+             WHERE incident_id = ?
+             FOR UPDATE'
         );
 
         $check->execute([$incidentId]);
@@ -102,6 +127,7 @@ if (
         }
 
         if ($isEscalated) {
+
             $update = $pdo->prepare(
                 'UPDATE public.incidents
                  SET priority_level = ?,
@@ -109,7 +135,7 @@ if (
                      escalation_reason = ?,
                      escalated_at = NOW(),
                      updated_at = NOW()
-                 WHERE id::text = ?'
+                 WHERE incident_id = ?'
             );
 
             $update->execute([
@@ -118,7 +144,7 @@ if (
                 $incidentId
             ]);
 
-            // Keep a history entry for each escalation save.
+            // History ID is automatically generated.
             $history = $pdo->prepare(
                 'INSERT INTO public.incident_escalation_history
                     (incident_id, priority_level, escalation_reason)
@@ -130,8 +156,10 @@ if (
                 $priorityLevel,
                 $escalationReason
             ]);
+
         } else {
-            // Clear the current escalation but retain its history.
+
+            // Remove current escalation without deleting history.
             $update = $pdo->prepare(
                 'UPDATE public.incidents
                  SET priority_level = ?,
@@ -139,7 +167,7 @@ if (
                      escalation_reason = NULL,
                      escalated_at = NULL,
                      updated_at = NOW()
-                 WHERE id::text = ?'
+                 WHERE incident_id = ?'
             );
 
             $update->execute([
@@ -151,15 +179,20 @@ if (
         $pdo->commit();
 
         recordsRedirect('escalation_updated=1');
+
     } catch (Throwable $e) {
+
         if ($pdo->inTransaction()) {
             $pdo->rollBack();
         }
 
-        error_log('Incident escalation update failed: ' . $e->getMessage());
+        error_log(
+            'Incident escalation update failed: '
+            . $e->getMessage()
+        );
 
         http_response_code(500);
-        exit('Unable to save the escalation. Check the server error log.');
+        exit('Unable to save the escalation. Check the PHP error log.');
     }
 }
 
@@ -179,6 +212,7 @@ if (
 
     if (
         $incidentId === ''
+        || !ctype_digit($incidentId)
         || !in_array($newStatus, $residentStatuses, true)
     ) {
         recordsRedirect('error=invalid_status');
@@ -197,9 +231,9 @@ if (
         $pdo->beginTransaction();
 
         $check = $pdo->prepare(
-            'SELECT id
+            'SELECT incident_id
              FROM public.incidents
-             WHERE id::text = ?
+             WHERE incident_id = ?
              FOR UPDATE'
         );
 
@@ -211,22 +245,25 @@ if (
         }
 
         if ($newStatus === 'Resolved') {
+
             $update = $pdo->prepare(
                 'UPDATE public.incidents
                  SET resident_status = ?,
                      latest_update = ?,
                      updated_at = NOW(),
                      resolved_at = COALESCE(resolved_at, NOW())
-                 WHERE id::text = ?'
+                 WHERE incident_id = ?'
             );
+
         } else {
+
             $update = $pdo->prepare(
                 'UPDATE public.incidents
                  SET resident_status = ?,
                      latest_update = ?,
                      updated_at = NOW(),
                      resolved_at = NULL
-                 WHERE                          id::text = ?'
+                 WHERE incident_id = ?'
             );
         }
 
@@ -236,7 +273,7 @@ if (
             $incidentId
         ]);
 
-        // Save the status update to the permanent history table.
+        // History ID is automatically generated.
         $history = $pdo->prepare(
             'INSERT INTO public.incident_status_history
                 (incident_id, status, message)
@@ -252,15 +289,20 @@ if (
         $pdo->commit();
 
         recordsRedirect('updated=1');
+
     } catch (Throwable $e) {
+
         if ($pdo->inTransaction()) {
             $pdo->rollBack();
         }
 
-        error_log('Incident status update failed: ' . $e->getMessage());
+        error_log(
+            'Incident status update failed: '
+            . $e->getMessage()
+        );
 
         http_response_code(500);
-        exit('Unable to update the incident status. Check the server error log.');
+        exit('Unable to update the incident status. Check the PHP error log.');
     }
 }
 
@@ -268,10 +310,6 @@ if (
 |--------------------------------------------------------------------------
 | RESOLVE INCIDENT
 |--------------------------------------------------------------------------
-|
-| The legacy status field is not modified.
-| resolved_at controls whether an incident is archived.
-|
 */
 
 if (
@@ -280,23 +318,43 @@ if (
 ) {
     $incidentId = trim((string) ($_POST['incident_id'] ?? ''));
 
-    if ($incidentId !== '') {
-        try {
-            $stmt = $pdo->prepare(
-                'UPDATE public.incidents
-                 SET resolved_at = NOW(),
-                     updated_at = NOW()
-                 WHERE id::text = ?
-                   AND resolved_at IS NULL'
-            );
+    if ($incidentId === '' || !ctype_digit($incidentId)) {
+        recordsRedirect('error=not_found');
+    }
 
-            $stmt->execute([$incidentId]);
-        } catch (Throwable $e) {
-            error_log('Resolve incident failed: ' . $e->getMessage());
+    try {
+        $stmt = $pdo->prepare(
+            'UPDATE public.incidents
+             SET resolved_at = NOW(),
+                 updated_at = NOW(),
+                 resident_status = CASE
+                     WHEN resident_status IS NULL
+                          OR resident_status <> ?
+                     THEN resident_status
+                     ELSE resident_status
+                 END
+             WHERE incident_id = ?
+               AND resolved_at IS NULL'
+        );
 
-            http_response_code(500);
-            exit('Unable to resolve the incident. Check the server error log.');
+        $stmt->execute([
+            'Resolved',
+            $incidentId
+        ]);
+
+        if ($stmt->rowCount() === 0) {
+            recordsRedirect('error=not_found');
         }
+
+    } catch (Throwable $e) {
+
+        error_log(
+            'Resolve incident failed: '
+            . $e->getMessage()
+        );
+
+        http_response_code(500);
+        exit('Unable to resolve the incident. Check the PHP error log.');
     }
 
     recordsRedirect('resolved=1');
@@ -318,6 +376,7 @@ $categoryFilter = trim((string) ($_GET['category'] ?? ''));
 $priorityFilter = trim((string) ($_GET['priority'] ?? ''));
 $extremityFilter = trim((string) ($_GET['extremity'] ?? ''));
 $statusFilter = trim((string) ($_GET['status'] ?? ''));
+
 $searchQuery = trim((string) ($_GET['q'] ?? ''));
 $searchQuery = mb_substr($searchQuery, 0, 100);
 
@@ -337,7 +396,9 @@ try {
     );
 
     $categories = $categoryStmt->fetchAll(PDO::FETCH_COLUMN);
+
 } catch (Throwable $e) {
+
     error_log('Fetch categories failed: ' . $e->getMessage());
     $categories = [];
 }
@@ -349,6 +410,7 @@ try {
 */
 
 try {
+
     $where = [];
     $params = [];
 
@@ -374,10 +436,13 @@ try {
     }
 
     if ($statusFilter !== '') {
+
         if ($statusFilter === 'Resolved') {
             $where[] = 'resolved_at IS NOT NULL';
+
         } elseif ($statusFilter === 'Active') {
             $where[] = 'resolved_at IS NULL';
+
         } else {
             $where[] = 'resident_status = ?';
             $params[] = $statusFilter;
@@ -385,15 +450,18 @@ try {
     }
 
     if ($searchQuery !== '') {
+
         $searchTerm = '%' . $searchQuery . '%';
+
         $where[] = "(
-            id::text ILIKE ?
+            incident_id::text ILIKE ?
             OR COALESCE(category, '') ILIKE ?
             OR COALESCE(location, '') ILIKE ?
             OR COALESCE(priority_level, '') ILIKE ?
             OR COALESCE(severity, '') ILIKE ?
             OR COALESCE(resident_status, '') ILIKE ?
         )";
+
         array_push(
             $params,
             $searchTerm,
@@ -407,42 +475,72 @@ try {
 
     $whereSQL = 'WHERE ' . implode(' AND ', $where);
 
+    /*
+    |--------------------------------------------------------------------------
+    | INCIDENT STATISTICS
+    |--------------------------------------------------------------------------
+    */
+
     $statsQuery = "
         SELECT
             COUNT(*) AS total_records,
+
             COUNT(*) FILTER (
                 WHERE priority_level IN ('Critical', 'High')
             ) AS urgent_records,
+
             COUNT(*) FILTER (
                 WHERE is_escalated IS TRUE
             ) AS escalated_records
+
         FROM public.incidents
         $whereSQL
     ";
 
     $statsStmt = $pdo->prepare($statsQuery);
     $statsStmt->execute($params);
+
     $recordStats = $statsStmt->fetch(PDO::FETCH_ASSOC) ?: [];
+
     $totalRecords = (int) ($recordStats['total_records'] ?? 0);
     $urgentRecords = (int) ($recordStats['urgent_records'] ?? 0);
     $escalatedRecords = (int) ($recordStats['escalated_records'] ?? 0);
 
+    /*
+    |--------------------------------------------------------------------------
+    | PAGINATION
+    |--------------------------------------------------------------------------
+    */
+
     $pageSize = 15;
+
     $requestedPage = filter_var(
         $_GET['page'] ?? 1,
         FILTER_VALIDATE_INT,
         ['options' => ['min_range' => 1]]
     );
-    $totalPages = max(1, (int) ceil($totalRecords / $pageSize));
+
+    $totalPages = max(
+        1,
+        (int) ceil($totalRecords / $pageSize)
+    );
+
     $currentPage = min(
         $requestedPage === false ? 1 : $requestedPage,
         $totalPages
     );
+
     $offset = ($currentPage - 1) * $pageSize;
+
+    /*
+    |--------------------------------------------------------------------------
+    | FETCH INCIDENT RECORDS
+    |--------------------------------------------------------------------------
+    */
 
     $query = "
         SELECT
-            id AS incident_id,
+            incident_id,
             created_at,
             category,
             location,
@@ -463,7 +561,9 @@ try {
             is_escalated,
             escalation_reason,
             escalated_at
+
         FROM public.incidents
+
         $whereSQL
 
         ORDER BY
@@ -475,23 +575,77 @@ try {
                 ELSE 5
             END,
             created_at DESC
+
         LIMIT ?
         OFFSET ?
     ";
 
     $stmt = $pdo->prepare($query);
-    $stmt->execute(array_merge($params, [$pageSize, $offset]));
+
+    // Bind filter parameters.
+    $parameterIndex = 1;
+
+    foreach ($params as $param) {
+        $stmt->bindValue(
+            $parameterIndex,
+            $param,
+            PDO::PARAM_STR
+        );
+
+        $parameterIndex++;
+    }
+
+    // Bind pagination values as integers.
+    $stmt->bindValue(
+        $parameterIndex,
+        $pageSize,
+        PDO::PARAM_INT
+    );
+
+    $parameterIndex++;
+
+    $stmt->bindValue(
+        $parameterIndex,
+        $offset,
+        PDO::PARAM_INT
+    );
+
+    $stmt->execute();
+
     $incidents = $stmt->fetchAll(PDO::FETCH_ASSOC);
-    $recordRangeStart = $totalRecords > 0 ? $offset + 1 : 0;
-    $recordRangeEnd = min($offset + count($incidents), $totalRecords);
+
+    $recordRangeStart = $totalRecords > 0
+        ? $offset + 1
+        : 0;
+
+    $recordRangeEnd = min(
+        $offset + count($incidents),
+        $totalRecords
+    );
+
 } catch (Throwable $e) {
-    error_log('Fetch incidents failed: ' . $e->getMessage());
+
+    error_log(
+        'Fetch incidents failed: '
+        . $e->getMessage()
+    );
 
     http_response_code(500);
-    exit('Unable to load incident records. Check the server error log.');
+
+    exit(
+        'Unable to load incident records. Check the PHP error log.'
+    );
 }
 
-$paginationParams = ['view' => $view];
+/*
+|--------------------------------------------------------------------------
+| PAGINATION FILTER PARAMETERS
+|--------------------------------------------------------------------------
+*/
+
+$paginationParams = [
+    'view' => $view
+];
 
 foreach (
     [
@@ -505,40 +659,6 @@ foreach (
     if ($value !== '') {
         $paginationParams[$key] = $value;
     }
-}
-
-/*
-|--------------------------------------------------------------------------
-| HELPER: HTML ESCAPING
-|--------------------------------------------------------------------------
-*/
-
-function h($value): string
-{
-    return htmlspecialchars(
-        (string) ($value ?? ''),
-        ENT_QUOTES,
-        'UTF-8'
-    );
-}
-
-/*
-|--------------------------------------------------------------------------
-| HELPER: DATE DISPLAY
-|--------------------------------------------------------------------------
-*/
-
-function displayDate($value): string
-{
-    if (empty($value)) {
-        return 'N/A';
-    }
-
-    $timestamp = strtotime((string) $value);
-
-    return $timestamp === false
-        ? 'N/A'
-        : date('M d, Y h:i A', $timestamp);
 }
 
 ?>
@@ -565,7 +685,9 @@ function displayDate($value): string
         rel="stylesheet"
         href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.1/font/bootstrap-icons.css">
 
-    <link rel="stylesheet" href="assets/style.css?v=20261114i">
+    <link
+        rel="stylesheet"
+        href="assets/style.css?v=20261114i">
 
     <link
         rel="icon"
@@ -578,15 +700,24 @@ function displayDate($value): string
     <?php include 'sidebar.php'; ?>
 
     <main class="main-content records-content">
+
         <div class="dashboard-wrapper records-wrapper">
 
             <!-- PAGE HEADER -->
+
             <div class="records-header">
+
                 <div>
-                    <p class="records-eyebrow">INCIDENT MANAGEMENT</p>
+                    <p class="records-eyebrow">
+                        INCIDENT MANAGEMENT
+                    </p>
+
                     <h1 class="records-title admin-page-title">
-                        <?= $view === 'archive' ? 'Incident archive' : 'Incident records'; ?>
+                        <?= $view === 'archive'
+                            ? 'Incident archive'
+                            : 'Incident records'; ?>
                     </h1>
+
                     <p class="records-subtitle">
                         <?= $view === 'archive'
                             ? 'Review resolved reports and their resolution dates.'
@@ -595,43 +726,81 @@ function displayDate($value): string
                 </div>
 
                 <div class="records-header-actions">
+
                     <?php if ($view === 'active'): ?>
-                        <a href="records.php?view=archive" class="archive-btn">
+
+                        <a
+                            href="records.php?view=archive"
+                            class="archive-btn">
+
                             <i class="bi bi-archive"></i>
                             Archive
+
                         </a>
+
                     <?php else: ?>
-                        <a href="records.php" class="active-btn">
+
+                        <a
+                            href="records.php"
+                            class="active-btn">
+
                             <i class="bi bi-arrow-left"></i>
                             Active Incidents
+
                         </a>
+
                     <?php endif; ?>
+
                 </div>
+
             </div>
 
             <!-- FEEDBACK MESSAGES -->
+
             <?php if (isset($_GET['updated'])): ?>
+
                 <div class="alert alert-success alert-dismissible fade show" role="alert">
                     Resident status update saved successfully.
-                    <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+
+                    <button
+                        type="button"
+                        class="btn-close"
+                        data-bs-dismiss="alert">
+                    </button>
                 </div>
+
             <?php endif; ?>
 
             <?php if (isset($_GET['escalation_updated'])): ?>
+
                 <div class="alert alert-success alert-dismissible fade show" role="alert">
                     Escalation settings saved successfully.
-                    <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+
+                    <button
+                        type="button"
+                        class="btn-close"
+                        data-bs-dismiss="alert">
+                    </button>
                 </div>
+
             <?php endif; ?>
 
             <?php if (isset($_GET['resolved'])): ?>
+
                 <div class="alert alert-success alert-dismissible fade show" role="alert">
                     Incident resolved successfully.
-                    <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+
+                    <button
+                        type="button"
+                        class="btn-close"
+                        data-bs-dismiss="alert">
+                    </button>
                 </div>
+
             <?php endif; ?>
 
             <?php
+
             $errorMessages = [
                 'invalid_status' => 'Please select a valid resident status.',
                 'message_too_long' => 'The resident update message must not exceed 2000 characters.',
@@ -645,56 +814,93 @@ function displayDate($value): string
             $errorCode = (string) ($_GET['error'] ?? '');
 
             if (isset($errorMessages[$errorCode])):
+
             ?>
+
                 <div class="alert alert-danger alert-dismissible fade show" role="alert">
+
                     <?= h($errorMessages[$errorCode]); ?>
-                    <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+
+                    <button
+                        type="button"
+                        class="btn-close"
+                        data-bs-dismiss="alert">
+                    </button>
+
                 </div>
+
             <?php endif; ?>
 
+            <!-- INCIDENT STATISTICS -->
+
             <section class="records-stats" aria-label="Incident record summary">
+
                 <article class="records-stat-card">
+
                     <span class="records-stat-icon">
                         <i class="bi bi-clipboard-data" aria-hidden="true"></i>
                     </span>
+
                     <div>
                         <p>Matching incidents</p>
                         <strong><?= number_format($totalRecords); ?></strong>
                     </div>
+
                 </article>
+
                 <article class="records-stat-card records-stat-urgent">
+
                     <span class="records-stat-icon">
                         <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
                     </span>
+
                     <div>
                         <p>High / critical</p>
                         <strong><?= number_format($urgentRecords); ?></strong>
                     </div>
+
                 </article>
+
                 <article class="records-stat-card records-stat-escalated">
+
                     <span class="records-stat-icon">
                         <i class="bi bi-arrow-up-right-circle" aria-hidden="true"></i>
                     </span>
+
                     <div>
                         <p>Escalated</p>
                         <strong><?= number_format($escalatedRecords); ?></strong>
                     </div>
+
                 </article>
+
             </section>
 
             <!-- FILTER CARD -->
+
             <div class="filter-card">
-                <form method="GET" action="records.php" role="search" aria-label="Search and filter incidents">
+
+                <form
+                    method="GET"
+                    action="records.php"
+                    role="search"
+                    aria-label="Search and filter incidents">
+
                     <input
                         type="hidden"
                         name="view"
                         value="<?= h($view); ?>">
 
                     <div class="row g-3 align-items-end">
+
                         <div class="col-12">
-                            <label class="filter-label" for="filter-search">
+
+                            <label
+                                class="filter-label"
+                                for="filter-search">
                                 Search records
                             </label>
+
                             <input
                                 id="filter-search"
                                 name="q"
@@ -703,10 +909,14 @@ function displayDate($value): string
                                 value="<?= h($searchQuery); ?>"
                                 maxlength="100"
                                 placeholder="ID, incident, location, or status">
+
                         </div>
 
                         <div class="col-6 col-lg-3">
-                            <label class="filter-label" for="filter-category">
+
+                            <label
+                                class="filter-label"
+                                for="filter-category">
                                 Incident
                             </label>
 
@@ -714,20 +924,30 @@ function displayDate($value): string
                                 id="filter-category"
                                 name="category"
                                 class="filter-select">
+
                                 <option value="">All Incidents</option>
 
                                 <?php foreach ($categories as $category): ?>
+
                                     <option
                                         value="<?= h($category); ?>"
                                         <?= $categoryFilter === $category ? 'selected' : ''; ?>>
+
                                         <?= h($category); ?>
+
                                     </option>
+
                                 <?php endforeach; ?>
+
                             </select>
+
                         </div>
 
                         <div class="col-6 col-lg-3">
-                            <label class="filter-label" for="filter-priority">
+
+                            <label
+                                class="filter-label"
+                                for="filter-priority">
                                 Priority Level
                             </label>
 
@@ -735,20 +955,30 @@ function displayDate($value): string
                                 id="filter-priority"
                                 name="priority"
                                 class="filter-select">
+
                                 <option value="">All Priority Levels</option>
 
                                 <?php foreach ($priorityOptions as $priorityOption): ?>
+
                                     <option
                                         value="<?= h($priorityOption); ?>"
                                         <?= $priorityFilter === $priorityOption ? 'selected' : ''; ?>>
+
                                         <?= h($priorityOption); ?>
+
                                     </option>
+
                                 <?php endforeach; ?>
+
                             </select>
+
                         </div>
 
                         <div class="col-6 col-lg-3">
-                            <label class="filter-label" for="filter-extremity">
+
+                            <label
+                                class="filter-label"
+                                for="filter-extremity">
                                 Extremity
                             </label>
 
@@ -756,20 +986,30 @@ function displayDate($value): string
                                 id="filter-extremity"
                                 name="extremity"
                                 class="filter-select">
+
                                 <option value="">All Extremity Levels</option>
 
                                 <?php foreach ($extremityOptions as $extremity): ?>
+
                                     <option
                                         value="<?= h($extremity); ?>"
                                         <?= $extremityFilter === $extremity ? 'selected' : ''; ?>>
+
                                         <?= h($extremity); ?>
+
                                     </option>
+
                                 <?php endforeach; ?>
+
                             </select>
+
                         </div>
 
                         <div class="col-6 col-lg-3">
-                            <label class="filter-label" for="filter-status">
+
+                            <label
+                                class="filter-label"
+                                for="filter-status">
                                 Resident status
                             </label>
 
@@ -777,64 +1017,108 @@ function displayDate($value): string
                                 id="filter-status"
                                 name="status"
                                 class="filter-select">
+
                                 <?php if ($view === 'archive'): ?>
+
                                     <option value="Resolved" selected>
                                         Resolved
                                     </option>
+
                                 <?php else: ?>
-                                    <option value="">All Active Statuses</option>
+
+                                    <option value="">
+                                        All Active Statuses
+                                    </option>
 
                                     <?php foreach ($residentStatuses as $statusOption): ?>
+
                                         <?php if ($statusOption === 'Resolved') continue; ?>
+
                                         <option
                                             value="<?= h($statusOption); ?>"
                                             <?= $statusFilter === $statusOption ? 'selected' : ''; ?>>
+
                                             <?= h($statusOption); ?>
+
                                         </option>
+
                                     <?php endforeach; ?>
+
                                 <?php endif; ?>
+
                             </select>
+
                         </div>
 
                         <div class="col-12">
+
                             <div class="filter-actions">
-                                <button type="submit" class="filter-btn">
+
+                                <button
+                                    type="submit"
+                                    class="filter-btn">
+
                                     <i class="bi bi-funnel"></i>
                                     Apply Filters
+
                                 </button>
 
                                 <a
                                     href="records.php?view=<?= h($view); ?>"
                                     class="clear-filter-btn">
+
                                     <i class="bi bi-x-circle"></i>
                                     Clear
+
                                 </a>
+
                             </div>
+
                         </div>
 
                     </div>
+
                 </form>
+
             </div>
 
             <!-- INCIDENT TABLE -->
-            <section class="records-table-card" aria-labelledby="records-list-title">
+
+            <section
+                class="records-table-card"
+                aria-labelledby="records-list-title">
+
                 <div class="records-table-header">
+
                     <div>
-                        <h2 id="records-list-title">Incident list</h2>
-                        <p>Review the key details, then open Manage to make changes.</p>
+                        <h2 id="records-list-title">
+                            Incident list
+                        </h2>
+
+                        <p>
+                            Review the key details, then open Manage to make changes.
+                        </p>
                     </div>
+
                     <span class="records-page-count">
-                        Page <?= number_format($currentPage); ?> of <?= number_format($totalPages); ?>
+                        Page <?= number_format($currentPage); ?>
+                        of <?= number_format($totalPages); ?>
                     </span>
+
                 </div>
 
                 <div class="table-responsive">
+
                     <table class="table table-hover incident-table">
+
                         <caption class="visually-hidden">
-                            <?= $view === 'archive' ? 'Archived incidents' : 'Active incidents'; ?>
+                            <?= $view === 'archive'
+                                ? 'Archived incidents'
+                                : 'Active incidents'; ?>
                         </caption>
 
                         <thead>
+
                             <tr>
                                 <th scope="col">ID</th>
                                 <th scope="col">Incident / location</th>
@@ -844,22 +1128,31 @@ function displayDate($value): string
                                 <th scope="col">Date reported</th>
 
                                 <?php if ($view === 'archive'): ?>
+
                                     <th scope="col">Date resolved</th>
+
                                 <?php else: ?>
+
                                     <th scope="col">Actions</th>
+
                                 <?php endif; ?>
+
                             </tr>
+
                         </thead>
 
                         <tbody>
+
                             <?php if (!empty($incidents)): ?>
 
                                 <?php foreach ($incidents as $incident): ?>
 
                                     <?php
+
                                     $incidentId = (string) ($incident['incident_id'] ?? '');
+
                                     if ($incidentId === '') {
-                                        error_log('Incident record is missing incident_id: ' . json_encode($incident));
+                                        error_log('Incident record is missing incident_id.');
                                         continue;
                                     }
 
@@ -909,48 +1202,67 @@ function displayDate($value): string
 
                                     $selectedPriority =
                                         $incident['priority_level'] ?? 'Medium';
+
                                     ?>
 
                                     <tr>
-                                        <td>#<?= h($incidentId); ?></td>
 
                                         <td>
+                                            #<?= h($incidentId); ?>
+                                        </td>
+
+                                        <td>
+
                                             <div class="incident-summary">
+
                                                 <strong>
                                                     <?= h($incident['category'] ?? 'Unknown'); ?>
                                                 </strong>
+
                                                 <span>
                                                     <i class="bi bi-geo-alt" aria-hidden="true"></i>
                                                     <?= h($incident['location'] ?? 'Unknown'); ?>
                                                 </span>
+
                                             </div>
+
                                         </td>
 
                                         <td>
+
                                             <span class="priority-badge <?= h($priorityClass); ?>">
                                                 <?= h($priority); ?>
                                             </span>
 
                                             <?php if (!empty($incident['is_escalated'])): ?>
+
                                                 <div class="mt-1">
+
                                                     <span class="badge bg-danger">
                                                         <i class="bi bi-exclamation-triangle-fill"></i>
                                                         Escalated
                                                     </span>
+
                                                 </div>
+
                                             <?php endif; ?>
+
                                         </td>
 
                                         <td>
+
                                             <span class="severity-badge <?= h($severityClass); ?>">
                                                 <?= h($extremity); ?>
                                             </span>
+
                                         </td>
 
                                         <td>
+
                                             <span class="status-badge <?= h($statusClass); ?>">
                                                 <?= h($displayStatus); ?>
                                             </span>
+
                                         </td>
 
                                         <td>
@@ -966,6 +1278,7 @@ function displayDate($value): string
                                         <?php else: ?>
 
                                             <td class="records-action-cell">
+
                                                 <button
                                                     type="button"
                                                     class="records-action-toggle"
@@ -973,36 +1286,53 @@ function displayDate($value): string
                                                     aria-controls="record-actions-<?= h($incidentId); ?>"
                                                     aria-haspopup="dialog"
                                                     aria-label="Manage incident #<?= h($incidentId); ?>">
+
                                                     <i class="bi bi-sliders" aria-hidden="true"></i>
                                                     Manage
+
                                                 </button>
 
                                                 <dialog
                                                     class="records-action-dialog"
                                                     id="record-actions-<?= h($incidentId); ?>"
                                                     aria-labelledby="record-actions-title-<?= h($incidentId); ?>">
+
                                                     <div class="records-dialog-header">
+
                                                         <div>
-                                                            <p>INCIDENT #<?= h($incidentId); ?></p>
+                                                            <p>
+                                                                INCIDENT #<?= h($incidentId); ?>
+                                                            </p>
+
                                                             <h2 id="record-actions-title-<?= h($incidentId); ?>">
                                                                 Manage incident
                                                             </h2>
                                                         </div>
+
                                                         <button
                                                             type="button"
                                                             class="records-dialog-close"
                                                             data-record-dialog-close
                                                             aria-label="Close incident actions">
+
                                                             <i class="bi bi-x-lg" aria-hidden="true"></i>
+
                                                         </button>
+
                                                     </div>
 
                                                     <div class="records-dialog-grid">
+
+                                                        <!-- RESIDENT STATUS -->
+
                                                         <section class="records-dialog-section">
+
                                                             <h3>Update resident</h3>
 
-                                                            <!-- RESIDENT STATUS FORM -->
-                                                            <form method="POST" class="incident-status-form">
+                                                            <form
+                                                                method="POST"
+                                                                class="incident-status-form">
+
                                                                 <input
                                                                     type="hidden"
                                                                     name="incident_id"
@@ -1011,7 +1341,9 @@ function displayDate($value): string
                                                                 <label
                                                                     class="form-label"
                                                                     for="resident-status-<?= h($incidentId); ?>">
+
                                                                     Resident Status
+
                                                                 </label>
 
                                                                 <select
@@ -1019,21 +1351,29 @@ function displayDate($value): string
                                                                     id="resident-status-<?= h($incidentId); ?>"
                                                                     name="resident_status"
                                                                     required>
+
                                                                     <?php foreach ($residentStatuses as $statusOption): ?>
+
                                                                         <option
                                                                             value="<?= h($statusOption); ?>"
                                                                             <?= $selectedResidentStatus === $statusOption
                                                                                 ? 'selected'
                                                                                 : ''; ?>>
+
                                                                             <?= h($statusOption); ?>
+
                                                                         </option>
+
                                                                     <?php endforeach; ?>
+
                                                                 </select>
 
                                                                 <label
                                                                     class="form-label"
                                                                     for="latest-update-<?= h($incidentId); ?>">
+
                                                                     Update Message
+
                                                                 </label>
 
                                                                 <textarea
@@ -1049,17 +1389,26 @@ function displayDate($value): string
                                                                     name="update_incident_status"
                                                                     value="1"
                                                                     class="btn btn-primary btn-sm">
+
                                                                     <i class="bi bi-save" aria-hidden="true"></i>
                                                                     Save Update
+
                                                                 </button>
+
                                                             </form>
+
                                                         </section>
 
+                                                        <!-- ESCALATION -->
+
                                                         <section class="records-dialog-section">
+
                                                             <h3>Priority and escalation</h3>
 
-                                                            <!-- ESCALATION FORM -->
-                                                            <form method="POST" class="incident-escalation-form">
+                                                            <form
+                                                                method="POST"
+                                                                class="incident-escalation-form">
+
                                                                 <input
                                                                     type="hidden"
                                                                     name="incident_id"
@@ -1068,7 +1417,9 @@ function displayDate($value): string
                                                                 <label
                                                                     class="form-label"
                                                                     for="priority-level-<?= h($incidentId); ?>">
+
                                                                     Priority Level
+
                                                                 </label>
 
                                                                 <select
@@ -1076,18 +1427,25 @@ function displayDate($value): string
                                                                     id="priority-level-<?= h($incidentId); ?>"
                                                                     name="priority_level"
                                                                     required>
+
                                                                     <?php foreach ($escalationPriorityOptions as $priorityOption): ?>
+
                                                                         <option
                                                                             value="<?= h($priorityOption); ?>"
                                                                             <?= $selectedPriority === $priorityOption
                                                                                 ? 'selected'
                                                                                 : ''; ?>>
+
                                                                             <?= h($priorityOption); ?>
+
                                                                         </option>
+
                                                                     <?php endforeach; ?>
+
                                                                 </select>
 
                                                                 <div class="form-check mb-2">
+
                                                                     <input
                                                                         class="form-check-input"
                                                                         type="checkbox"
@@ -1101,14 +1459,19 @@ function displayDate($value): string
                                                                     <label
                                                                         class="form-check-label"
                                                                         for="is-escalated-<?= h($incidentId); ?>">
+
                                                                         Escalate this incident
+
                                                                     </label>
+
                                                                 </div>
 
                                                                 <label
                                                                     class="form-label"
                                                                     for="escalation-reason-<?= h($incidentId); ?>">
+
                                                                     Escalation Reason
+
                                                                 </label>
 
                                                                 <textarea
@@ -1124,16 +1487,24 @@ function displayDate($value): string
                                                                     name="save_escalation"
                                                                     value="1"
                                                                     class="btn btn-warning btn-sm">
+
                                                                     <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
                                                                     Save Escalation
+
                                                                 </button>
+
                                                             </form>
+
                                                         </section>
+
                                                     </div>
+
                                                 </dialog>
+
                                             </td>
 
                                         <?php endif; ?>
+
                                     </tr>
 
                                 <?php endforeach; ?>
@@ -1141,9 +1512,15 @@ function displayDate($value): string
                             <?php else: ?>
 
                                 <tr>
+
                                     <td colspan="7" class="text-center empty-records">
+
                                         <?php if ($view === 'archive'): ?>
-                                            <i class="bi bi-archive" style="font-size: 35px;"></i>
+
+                                            <i
+                                                class="bi bi-archive"
+                                                style="font-size: 35px;">
+                                            </i>
 
                                             <div class="mt-2">
                                                 No archived incidents.
@@ -1152,8 +1529,13 @@ function displayDate($value): string
                                             <small>
                                                 Resolved incidents will automatically appear here.
                                             </small>
+
                                         <?php else: ?>
-                                            <i class="bi bi-check-circle" style="font-size: 35px;"></i>
+
+                                            <i
+                                                class="bi bi-check-circle"
+                                                style="font-size: 35px;">
+                                            </i>
 
                                             <div class="mt-2">
                                                 No active incident records.
@@ -1163,105 +1545,203 @@ function displayDate($value): string
                                                 No incidents match the current search or filters.
                                                 Try adjusting your search or clearing the filters.
                                             </small>
+
                                         <?php endif; ?>
+
                                     </td>
+
                                 </tr>
 
                             <?php endif; ?>
+
                         </tbody>
 
                     </table>
+
                 </div>
+
+                <!-- PAGINATION -->
+
                 <?php
+
                 $visiblePageStart = max(1, $currentPage - 2);
                 $visiblePageEnd = min($totalPages, $currentPage + 2);
+
                 $paginationUrl = static function (int $pageNumber) use ($paginationParams): string {
+
                     return 'records.php?' . http_build_query(
                         $paginationParams + ['page' => $pageNumber]
                     );
+
                 };
+
                 ?>
-                <nav class="records-pagination" aria-label="Incident records pages">
-                    <p class="records-pagination-summary" aria-live="polite">
+
+                <nav
+                    class="records-pagination"
+                    aria-label="Incident records pages">
+
+                    <p
+                        class="records-pagination-summary"
+                        aria-live="polite">
+
                         Showing <?= number_format($recordRangeStart); ?>-<?= number_format($recordRangeEnd); ?>
+
                         of <?= number_format($totalRecords); ?>
+
                         <?= $totalRecords === 1 ? 'record' : 'records'; ?>
+
                     </p>
 
                     <?php if ($totalPages > 1): ?>
+
                         <div class="records-pagination-links">
+
                             <?php if ($currentPage > 1): ?>
+
                                 <a
                                     class="records-page-link"
                                     href="<?= h($paginationUrl($currentPage - 1)); ?>"
                                     aria-label="Previous page">
+
                                     <i class="bi bi-chevron-left" aria-hidden="true"></i>
                                     Previous
+
                                 </a>
+
                             <?php else: ?>
-                                <span class="records-page-link is-disabled" aria-disabled="true">
+
+                                <span
+                                    class="records-page-link is-disabled"
+                                    aria-disabled="true">
+
                                     <i class="bi bi-chevron-left" aria-hidden="true"></i>
                                     Previous
+
                                 </span>
+
                             <?php endif; ?>
 
                             <?php if ($visiblePageStart > 1): ?>
-                                <a class="records-page-link" href="<?= h($paginationUrl(1)); ?>">1</a>
+
+                                <a
+                                    class="records-page-link"
+                                    href="<?= h($paginationUrl(1)); ?>">
+
+                                    1
+
+                                </a>
+
                                 <?php if ($visiblePageStart > 2): ?>
-                                    <span class="records-page-ellipsis" aria-hidden="true">...</span>
+
+                                    <span
+                                        class="records-page-ellipsis"
+                                        aria-hidden="true">
+
+                                        ...
+
+                                    </span>
+
                                 <?php endif; ?>
+
                             <?php endif; ?>
 
-                            <?php for ($pageNumber = $visiblePageStart; $pageNumber <= $visiblePageEnd; $pageNumber++): ?>
+                            <?php for (
+                                $pageNumber = $visiblePageStart;
+                                $pageNumber <= $visiblePageEnd;
+                                $pageNumber++
+                            ): ?>
+
                                 <a
                                     class="records-page-link <?= $pageNumber === $currentPage ? 'is-current' : ''; ?>"
                                     href="<?= h($paginationUrl($pageNumber)); ?>"
-                                    <?= $pageNumber === $currentPage ? 'aria-current="page"' : ''; ?>>
+                                    <?= $pageNumber === $currentPage
+                                        ? 'aria-current="page"'
+                                        : ''; ?>>
+
                                     <?= number_format($pageNumber); ?>
+
                                 </a>
+
                             <?php endfor; ?>
 
                             <?php if ($visiblePageEnd < $totalPages): ?>
+
                                 <?php if ($visiblePageEnd < $totalPages - 1): ?>
-                                    <span class="records-page-ellipsis" aria-hidden="true">...</span>
+
+                                    <span
+                                        class="records-page-ellipsis"
+                                        aria-hidden="true">
+
+                                        ...
+
+                                    </span>
+
                                 <?php endif; ?>
-                                <a class="records-page-link" href="<?= h($paginationUrl($totalPages)); ?>">
+
+                                <a
+                                    class="records-page-link"
+                                    href="<?= h($paginationUrl($totalPages)); ?>">
+
                                     <?= number_format($totalPages); ?>
+
                                 </a>
+
                             <?php endif; ?>
 
                             <?php if ($currentPage < $totalPages): ?>
+
                                 <a
                                     class="records-page-link"
                                     href="<?= h($paginationUrl($currentPage + 1)); ?>"
                                     aria-label="Next page">
+
                                     Next
                                     <i class="bi bi-chevron-right" aria-hidden="true"></i>
+
                                 </a>
+
                             <?php else: ?>
-                                <span class="records-page-link is-disabled" aria-disabled="true">
+
+                                <span
+                                    class="records-page-link is-disabled"
+                                    aria-disabled="true">
+
                                     Next
                                     <i class="bi bi-chevron-right" aria-hidden="true"></i>
+
                                 </span>
+
                             <?php endif; ?>
+
                         </div>
+
                     <?php endif; ?>
+
                 </nav>
+
             </section>
 
         </div>
+
     </main>
 
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+
     <script>
+
         document.addEventListener('click', function(event) {
+
             if (!(event.target instanceof Element)) {
                 return;
             }
 
-            const openButton = event.target.closest('[data-record-dialog-open]');
+            const openButton = event.target.closest(
+                '[data-record-dialog-open]'
+            );
 
             if (openButton) {
+
                 const dialog = document.getElementById(
                     openButton.getAttribute('data-record-dialog-open')
                 );
@@ -1273,24 +1753,35 @@ function displayDate($value): string
                 return;
             }
 
-            const closeButton = event.target.closest('[data-record-dialog-close]');
+            const closeButton = event.target.closest(
+                '[data-record-dialog-close]'
+            );
 
             if (closeButton) {
+
                 const dialog = closeButton.closest('dialog');
 
                 if (dialog instanceof HTMLDialogElement) {
                     dialog.close();
                 }
             }
+
         });
 
-        document.querySelectorAll('.records-action-dialog').forEach(function(dialog) {
-            dialog.addEventListener('click', function(event) {
-                if (event.target === dialog) {
-                    dialog.close();
-                }
-            });
-        });
+        document.querySelectorAll('.records-action-dialog').forEach(
+            function(dialog) {
+
+                dialog.addEventListener('click', function(event) {
+
+                    if (event.target === dialog) {
+                        dialog.close();
+                    }
+
+                });
+
+            }
+        );
+
     </script>
 
 </body>
